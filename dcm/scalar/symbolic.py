@@ -157,6 +157,36 @@ def _split_coeff(e):
     return Fraction(1), e
 
 
+_TOTAL = {}
+
+
+def is_total(e):
+    """True when e is defined for every real value of its symbols.
+
+    Division, roots and logarithms are partial. A rewrite that deletes a
+    partial subexpression (a - a = 0, 0 * a = 0, a**0 = 1) would also delete
+    its domain restriction, so those rewrites apply to total expressions
+    only; otherwise the term is kept with a zero coefficient and still
+    raises DomainError where it is undefined.
+    """
+    hit = _TOTAL.get(e)
+    if hit is None:
+        if isinstance(e, Pow):
+            ex, b = e.exponent, e.base
+            if is_int(ex) and ex >= 0:
+                hit = is_total(b)
+            elif isinstance(b, Const):
+                hit = b.value > 0 or (b.value < 0 and is_int(ex))
+            else:
+                hit = False
+        elif isinstance(e, Fn) and e.name == "log":
+            hit = isinstance(e.arg, Const) and e.arg.value > 0
+        else:
+            hit = all(is_total(c) for c in _children(e))
+        _TOTAL[e] = hit
+    return hit
+
+
 def add(*args):
     coeffs, const = {}, Fraction(0)
     stack = [expr(a) for a in reversed(args)]
@@ -170,7 +200,7 @@ def add(*args):
             const += c
         else:
             coeffs[rest] = coeffs.get(rest, Fraction(0)) + c
-    terms = [mul(c, r) for r, c in coeffs.items() if c != 0]
+    terms = [mul(c, r) for r, c in coeffs.items() if c != 0 or not is_total(r)]
     terms.sort(key=_order)
     if const != 0 or not terms:
         terms.insert(0, Const(const))
@@ -190,11 +220,11 @@ def mul(*args):
             powers[e.base] = powers.get(e.base, 0) + e.exponent
         else:
             powers[e] = powers.get(e, 0) + 1
-    if const == 0:
+    if const == 0 and all(is_total(b) for b in powers):
         return Const(0)
     factors = [b if n == 1 else Pow(b, n) for b, n in powers.items()]
     factors.sort(key=_order)
-    if const != 1 and len(factors) == 1 and isinstance(factors[0], Add):
+    if const not in (0, 1) and len(factors) == 1 and isinstance(factors[0], Add):
         # a constant distributes over a sum, so that a - a collects to zero
         return add(*[mul(const, t) for t in factors[0].terms])
     if const != 1 or not factors:
@@ -212,7 +242,8 @@ def power(base, exponent):
         return base
     if is_int(exponent):
         if exponent == 0:
-            return Const(1)  # the convention x**0 = 1, including 0**0
+            # the convention x**0 = 1, including 0**0, wherever x is defined
+            return Const(1) if is_total(base) else add(1, mul(0, base))
         if isinstance(base, Const):
             if base.value == 0 and exponent < 0:
                 raise DomainError("division by zero")
@@ -370,7 +401,9 @@ def evaluate(e, env=None):
             vals = [go(t) for t in e.terms]
             return _fold(vals, lambda a, b: a + b)
         if isinstance(e, Mul):
-            vals = [go(f) for f in e.factors]
+            vals = [go(f) for f in e.factors]   # every factor is checked for its domain
+            if any(isinstance(v, Fraction) and v == 0 for v in vals):
+                return Fraction(0)              # an exact zero times a defined value
             return _fold(vals, lambda a, b: a * b)
         if isinstance(e, Pow):
             return _narrow(_pow_value(go(e.base), e.exponent))

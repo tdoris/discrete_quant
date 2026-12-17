@@ -20,11 +20,10 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
 
-from ..core import DimensionError, DomainError, Q, Unresolved, require_int
+from ..core import DimensionError, DomainError, Ordering, Q, Unresolved, require_int
 from ..information.coding import lattice_model_bits
 from ..operators import linalg
 from ..scalar import compare, computable
-from ..core import Ordering
 
 
 @dataclass(frozen=True)
@@ -60,6 +59,8 @@ def coordinate_search(g, h, yy, step, bound, start=None, max_sweeps=10000):
     if any(g[j][j] <= 0 for j in range(n)):
         raise DomainError("a coefficient has no variation in the data")
     m = [0] * n if start is None else [require_int(v, "start") for v in start]
+    if len(m) != n or any(abs(v) > bound for v in m):
+        raise DomainError("the start must be a lattice point within the bounds")
     for _ in range(max_sweeps):
         changed = False
         for j in range(n):

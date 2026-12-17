@@ -20,7 +20,8 @@ def huffman(dist):
     Ties are broken by insertion order, so the code is deterministic."""
     if not isinstance(dist, Distribution):
         raise StrictTypeError("expected a Distribution")
-    items = [(w, i, o) for i, (o, w) in enumerate(dist.weights.items()) if w]
+    kept = [(o, w) for o, w in dist.weights.items() if w]
+    items = [(w, i, o) for i, (o, w) in enumerate(kept)]   # consecutive, unique tie-breakers
     if len(items) == 1:
         return {items[0][2]: "0"}
     heap = [(w, i, (o,)) for w, i, o in items]

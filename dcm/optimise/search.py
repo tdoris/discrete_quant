@@ -130,22 +130,30 @@ def branch_and_bound(root, branch, bound, value, budget=None):
     """
     budget = budget_or_default(budget)
     best, best_val = None, None
-    stack = [(bound(root), root)]
+    active = None          # bound of the node being expanded, until it is fully processed
+    stack = []
     try:
+        stack.append((bound(root), root))
         while stack:
             budget.spend()
             ub, node = stack.pop()
             if best_val is not None and ub <= best_val:
                 continue
+            active = ub
             v = value(node)
             if v is not None and (best_val is None or v > best_val):
                 best, best_val = node, v
             children = [(bound(ch), ch) for ch in branch(node)]
             children.sort(key=lambda t: t[0])
             stack.extend(children)   # the most promising child is popped first
+            active = None
     except BudgetExceeded:
-        upper = max([ub for ub, _ in stack] + ([best_val] if best_val is not None else []),
-                    default=None)
+        # The callbacks may share the budget: a node interrupted mid-way
+        # still counts toward the upper bound.
+        open_bounds = [ub for ub, _ in stack]
+        if active is not None:
+            open_bounds.append(active)
+        upper = max(open_bounds + ([best_val] if best_val is not None else []), default=None)
         if upper is None:
             return ResourceLimit("budget exhausted before any bound was established")
         return Bounded(best, best_val, upper)
@@ -197,6 +205,8 @@ class ConstraintProblem:
     def propagate(self, domains=None):
         """AC-3. Returns pruned domains, or None when a domain empties."""
         domains = {k: list(v) for k, v in (domains or self.domains).items()}
+        if any(not d for d in domains.values()):
+            return None
         queue = list(self.constraints)
         while queue:
             x, y = queue.pop()

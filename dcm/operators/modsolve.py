@@ -16,7 +16,9 @@ from fractions import Fraction
 
 from ..core import DimensionError, DomainError, ResourceLimit, budget_or_default, require_int
 from ..scalar.modular import next_prime, rational_reconstruct
-from .linalg import Unique, shape
+from .linalg import Unique, bareiss, shape
+
+_EXACT_CHECK_AFTER = 4   # failed primes before singularity is decided exactly
 
 
 def _int_system(a, h):
@@ -93,8 +95,10 @@ def solve_multimodular(a, h, budget=None, start=(1 << 31)):
             return ResourceLimit("prime budget exhausted")
         inv = inverse_mod(a, p)
         if inv is None:
-            if tried >= 32 and residues is None:
-                raise DomainError("matrix is singular modulo 32 primes; it is probably singular")
+            # Singular modulo p is not singular: p may divide the determinant.
+            # After a few failures decide the question exactly.
+            if tried == _EXACT_CHECK_AFTER and residues is None and bareiss(a)[0] == 0:
+                raise DomainError("matrix is singular")
             continue
         good = good or p
         xp = [sum(c * b for c, b in zip(row, h)) % p for row in inv]
@@ -114,14 +118,13 @@ def solve_dixon(a, h, p=None, budget=None):
     budget = budget_or_default(budget)
     a, h, n = _int_system(a, h)
     if p is None:
-        p, inv = 1 << 31, None
-        for _ in range(32):
+        p, inv, tried = 1 << 31, None, 0
+        while inv is None:
             p = next_prime(p)
             inv = inverse_mod(a, p)
-            if inv is not None:
-                break
-        else:
-            raise DomainError("matrix is singular modulo 32 primes; it is probably singular")
+            tried += 1
+            if inv is None and tried == _EXACT_CHECK_AFTER and bareiss(a)[0] == 0:
+                raise DomainError("matrix is singular")
     else:
         inv = inverse_mod(a, p)
         if inv is None:

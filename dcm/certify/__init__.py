@@ -91,10 +91,12 @@ def _apply(a, v):
     return [_dot(row, v) for row in a]
 
 
-def _left(y, a):
-    """y^t A."""
+def _left(y, a, cols=None):
+    """y^t A. ``cols`` gives the width when A has no rows."""
     _need(len(y) == len(a), "length mismatch")
-    cols = len(a[0]) if a else 0
+    if cols is None:
+        cols = len(a[0]) if a else 0
+    _need(all(len(row) == cols for row in a), "width mismatch")
     return [sum((y[i] * a[i][j] for i in range(len(a))), Fraction(0)) for j in range(cols)]
 
 
@@ -144,7 +146,8 @@ def _prime(p):
 
 def _check_unique(problem, cand):
     a, h, x = _mat(problem.a), _vec(problem.h), _vec(cand.solution)
-    _need(len(a) == len(h), "right-hand side does not match")
+    _need(len(a) == len(h) and len(a) > 0, "right-hand side does not match")
+    _need(len(x) == len(a[0]), "solution has the wrong length")
     _need(_apply(a, x) == h, "A x != h")
     cols = len(a[0])
     _need(_rank_mod(_integer_rows(a), _prime(cand.prime)) == cols,
@@ -178,8 +181,12 @@ def _check_psd(problem, cand):
     n = len(m)
     _need(all(len(r) == n for r in m), "matrix is not square")
     _need(all(m[i][j] == m[j][i] for i in range(n) for j in range(i)), "matrix is not symmetric")
+    _need(isinstance(cand.is_psd, bool) and isinstance(cand.is_pd, bool),
+          "definiteness flags must be booleans")
     if not cand.is_psd:
+        _need(not cand.is_pd, "a matrix that is not semidefinite cannot be definite")
         v = _vec(cand.witness)
+        _need(len(v) == n, "witness has the wrong length")
         _need(_dot(v, _apply(m, v)) < 0, "witness does not give a negative value")
         return
     t = _mat(cand.congruence)
@@ -206,8 +213,8 @@ def _lp(problem):
     return a, b, c
 
 
-def _primal_feasible(a, b, x):
-    _need(len(x) == (len(a[0]) if a else len(x)), "wrong number of variables")
+def _primal_feasible(a, b, x, n):
+    _need(len(x) == n, "wrong number of variables")
     _need(all(v >= 0 for v in x), "x has a negative entry")
     _need(all(l <= r for l, r in zip(_apply(a, x), b)), "A x <= b is violated")
 
@@ -215,9 +222,11 @@ def _primal_feasible(a, b, x):
 def _check_lp_optimal(problem, cand):
     a, b, c = _lp(problem)
     x, y = _vec(cand.x), _vec(cand.dual)
-    _primal_feasible(a, b, x)
+    _primal_feasible(a, b, x, len(c))
     _need(all(v >= 0 for v in y), "dual has a negative entry")
-    _need(all(l >= r for l, r in zip(_left(y, a), c)), "y A >= c is violated")
+    ya = _left(y, a, len(c))
+    _need(len(ya) == len(c), "dual product has the wrong length")
+    _need(all(l >= r for l, r in zip(ya, c)), "y A >= c is violated")
     _need(_dot(c, x) == _dot(y, b), "primal and dual objectives differ")
     _need(_dot(c, x) == Q(cand.value), "claimed value is not c.x")
 
@@ -226,14 +235,15 @@ def _check_lp_infeasible(problem, cand):
     a, b, _ = _lp(problem)
     y = _vec(cand.farkas)
     _need(all(v >= 0 for v in y), "Farkas vector has a negative entry")
-    _need(all(v >= 0 for v in _left(y, a)), "y A >= 0 is violated")
+    _need(all(v >= 0 for v in _left(y, a, len(problem.c))), "y A >= 0 is violated")
     _need(_dot(y, b) < 0, "y b is not negative")
 
 
 def _check_lp_unbounded(problem, cand):
     a, b, c = _lp(problem)
     x, d = _vec(cand.x), _vec(cand.ray)
-    _primal_feasible(a, b, x)
+    _primal_feasible(a, b, x, len(c))
+    _need(len(d) == len(c), "ray has the wrong length")
     _need(all(v >= 0 for v in d), "ray has a negative entry")
     _need(all(v <= 0 for v in _apply(a, d)), "A d <= 0 is violated")
     _need(_dot(c, d) > 0, "ray does not improve the objective")

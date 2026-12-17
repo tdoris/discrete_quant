@@ -126,6 +126,8 @@ def convolve(a, b):
     while n < size:
         n *= 2
     bound = convolution_bound(a, b)
+    if bound == 0:
+        return [0] * size
     primes, modulus, p = [], 1, 1 << 20
     while modulus <= 2 * bound:
         p = ntt_prime(n, above=p)

@@ -14,7 +14,7 @@ and an algebraic value is available on request.
 
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, Ordering, Q, ordering_of
+from ..core import DimensionError, DomainError, Ordering, Q, StrictTypeError, is_int, ordering_of
 from ..operators import linalg
 from ..scalar.algebraic import Algebraic
 
@@ -45,6 +45,8 @@ class Gram:
         row = [Q(x) for x in row]
         if len(row) != self.k:
             raise DimensionError("row has the wrong number of columns")
+        if not is_int(weight):
+            raise StrictTypeError("an observation weight must be an int")
         self.n += weight
         for i, x in enumerate(row):
             self.sums[i] += weight * x

@@ -141,7 +141,10 @@ def clopper_pearson_contains(k, n, p, level):
     if not 0 < alpha < Fraction(1, 2):
         raise DomainError("level must be in (0, 1)")
     p = Q(p)
-    return (binomial_test(k, n, p, "greater") > alpha) and (binomial_test(k, n, p, "less") > alpha)
+    if not 0 <= p <= 1:
+        return False
+    # the interval is closed: its endpoints are where a tail equals alpha
+    return (binomial_test(k, n, p, "greater") >= alpha) and (binomial_test(k, n, p, "less") >= alpha)
 
 
 __all__ = ["ALTERNATIVES", "BudgetExceeded", "binomial_test", "clopper_pearson_contains",

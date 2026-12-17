@@ -109,10 +109,11 @@ class Space:
         q = Q(q)
         if not 0 < q <= 1:
             raise DomainError("quantile level must be in (0, 1]")
+        mapped = self.map(f)   # its weights are reduced, so use its own total
         acc = 0
-        for v, w in sorted(self.map(f).dist.weights.items()):
+        for v, w in sorted(mapped.dist.weights.items()):
             acc += w
-            if acc >= q * self.total:
+            if acc >= q * mapped.total:
                 return v
         raise DomainError("unreachable")
 

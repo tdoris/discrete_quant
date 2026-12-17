@@ -19,7 +19,7 @@ from .interval import Interval
 
 # How far past the requested precision an operation may search for a
 # convergent enclosure (for example a denominator separated from zero).
-SEARCH_LIMIT = 4096
+SEARCH_LIMIT = 1 << 15
 
 
 class _NeedMore(Exception):

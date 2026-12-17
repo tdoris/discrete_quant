@@ -85,7 +85,8 @@ class ModularTest(unittest.TestCase):
         p = ntt_prime(1 << 10, above=10 ** 6)
         self.assertTrue(is_prime(p) and (p - 1) % 1024 == 0 and p > 10 ** 6)
         g = primitive_root(p)
-        self.assertEqual(len({pow(g, k, 17) for k in range(16)}) if p == 17 else 16, 16)
+        self.assertTrue(all(pow(g, (p - 1) // q, p) != 1 for q in factorise(p - 1)))
+        self.assertEqual(pow(g, p - 1, p), 1)
         self.assertEqual(sorted(pow(primitive_root(17), k, 17) for k in range(16)), list(range(1, 17)))
 
     def test_crt_and_reconstruction(self):

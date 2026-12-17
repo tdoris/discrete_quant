@@ -46,7 +46,7 @@ class _Dictionary:
         self.rhs, self.coef = rhs, coef
         self.obj, self.obj_const = obj, obj_const
 
-    def pivot(self, row, col):
+    def pivot(self, row, col, budget=None):
         a = self.coef[row][col]
         # solve row for the entering variable
         new_row = [-x / a for x in self.coef[row]]
@@ -67,6 +67,13 @@ class _Dictionary:
             self.obj[col] = f * new_row[col]
         self.rhs[row], self.coef[row] = new_rhs, new_row
         self.basic[row], self.nonbasic[col] = self.nonbasic[col], self.basic[row]
+        if budget is not None and budget.bits is not None:
+            budget.check(self.obj_const)
+            for v in self.rhs:
+                budget.check(v)
+            for r in self.coef:
+                for v in r:
+                    budget.check(v)
 
     def run(self, budget):
         """Bland's rule. Returns None at optimum, or the entering column of
@@ -86,7 +93,7 @@ class _Dictionary:
                         best, row = ratio, i
             if row is None:
                 return col
-            self.pivot(row, col)
+            self.pivot(row, col, budget)
 
     def value_of(self, var):
         return self.rhs[self.basic.index(var)] if var in self.basic else Fraction(0)
@@ -106,6 +113,12 @@ def solve_lp(c, a, b, budget=None):
         raise DimensionError("LP dimensions do not match")
     if n == 0:
         raise DimensionError("LP needs at least one variable")
+    if budget.bits is not None:
+        try:
+            for v in c + b + [x for row in a for x in row]:
+                budget.check(v)
+        except BudgetExceeded as exc:
+            return ResourceLimit(str(exc))
     # variables: 0 = auxiliary, 1..n = x, n+1..n+m = slacks
     try:
         return _two_phase(c, a, b, n, m, budget)
@@ -127,7 +140,7 @@ def _two_phase(c, a, b, n, m, budget):
                         list(b), [[Fraction(1)] + [-x for x in row] for row in a],
                         [Fraction(-1)] + [Fraction(0)] * n, Fraction(0))
         worst = min(range(m), key=lambda i: (b[i], i))
-        d.pivot(worst, 0)
+        d.pivot(worst, 0, budget)
         d.run(budget)
         if d.obj_const < 0:
             # Dual of phase one: weights on the constraints, read off the slacks.

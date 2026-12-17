@@ -293,15 +293,31 @@ class Algebraic:
             return ordering_of(self._cmp_rational(o.lo))
         if self.is_rational:
             return ordering_of(-o._cmp_rational(self.lo))
-        # Fast path: separated intervals decide without a resultant.
-        for _ in range(8):
-            if self.hi < o.lo:
-                return Ordering.LESS
-            if o.hi < self.lo:
-                return Ordering.GREATER
+        # Both are irrational, each strictly inside its open isolating
+        # interval, whose endpoints are not roots of its polynomial.
+        if self.hi <= o.lo:
+            return Ordering.LESS
+        if o.hi <= self.lo:
+            return Ordering.GREATER
+        # The intervals overlap in (lo, hi). The two numbers are equal exactly
+        # when the gcd of their polynomials has a root there: the gcd divides
+        # both square-free polynomials, so it has at most one root in the
+        # overlap, a simple one, and that root would be both numbers.
+        g = qpoly.gcd(self.poly, o.poly)
+        if qpoly.degree(g) >= 1:
+            lo, hi = max(self.lo, o.lo), min(self.hi, o.hi)
+            if qpoly.evaluate(g, lo) * qpoly.evaluate(g, hi) < 0:
+                return Ordering.EQUAL
+        # They differ, so refinement separates them.
+        while True:
             self._refine()
             o._refine()
-        return ordering_of((self - o).sign())
+            if self.is_rational or o.is_rational:
+                return self.compare(o)
+            if self.hi <= o.lo:
+                return Ordering.LESS
+            if o.hi <= self.lo:
+                return Ordering.GREATER
 
     def __eq__(self, other):
         if self._coerce(other) is None:

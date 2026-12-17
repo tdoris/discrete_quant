@@ -38,11 +38,14 @@ def _prepare(g, h, lam, lam2):
     return g, h, lam
 
 
-def objective(g, h, lam, beta, lam2=0):
+def objective(g, h, lam, beta, lam2=0, free=()):
+    """Value of the penalised objective; coefficients listed in ``free``
+    carry no L1 penalty."""
     g, h, lam = _prepare(g, h, lam, lam2)
     beta = linalg.vector(beta)
+    free = set(free)
     return (linalg.quadratic_form(g, beta) / 2 - linalg.dot(h, beta)
-            + lam * sum((abs(b) for b in beta), Fraction(0)))
+            + lam * sum((abs(b) for j, b in enumerate(beta) if j not in free), Fraction(0)))
 
 
 def kkt_check(g, h, lam, beta, lam2=0, free=()):
@@ -67,7 +70,9 @@ def kkt_check(g, h, lam, beta, lam2=0, free=()):
 def solve_support(g, h, lam, signs):
     """Solve the stationarity equations for a given sign pattern
     {index: +1 or -1 (penalised) or 0 (unpenalised)}. Returns a full-length
-    vector, or None when the restricted system has no unique solution."""
+    vector, or None when the restricted system is inconsistent. When it has
+    many solutions (collinear columns) one of them is returned; the caller's
+    sign and optimality checks decide whether it is acceptable."""
     idx = sorted(signs)
     n = len(h)
     if not idx:
@@ -75,10 +80,11 @@ def solve_support(g, h, lam, signs):
     sub = [[g[i][j] for j in idx] for i in idx]
     rhs = [h[i] - lam * signs[i] for i in idx]
     res = linalg.solve(sub, rhs)
-    if not isinstance(res, linalg.Unique):
+    if isinstance(res, linalg.Inconsistent):
         return None
+    values = res.solution if isinstance(res, linalg.Unique) else res.particular
     beta = [Fraction(0)] * n
-    for i, v in zip(idx, res.solution):
+    for i, v in zip(idx, values):
         beta[i] = v
     return beta
 
@@ -104,14 +110,16 @@ def lasso(g, h, lam, lam2=0, free=(), budget=None):
     free = set(free)
     try:
         beta = _active_set(g, h, lam, n, free, budget)
-    except BudgetExceeded:
-        beta = None
-    if beta is None or kkt_check(g, h, lam, beta, 0, free):
-        if n - len(free) <= 12:
-            return lasso_enumerate(g0, h0, lam0, lam2, free)
-        return ResourceLimit("active-set search did not reach a verified optimum")
+        if beta is None or kkt_check(g, h, lam, beta, 0, free):
+            # The search stalled (a degenerate problem). Enumeration is the
+            # fallback, under the same budget.
+            if n - len(free) > 12:
+                return ResourceLimit("active-set search did not reach a verified optimum")
+            return lasso_enumerate(g0, h0, lam0, lam2, free, budget)
+    except BudgetExceeded as exc:
+        return ResourceLimit(str(exc))
     return LassoSolution(tuple(beta), tuple(j for j in range(n) if beta[j] != 0),
-                         objective(g, h, lam, beta), "active-set")
+                         objective(g, h, lam, beta, 0, free), "active-set")
 
 
 def _active_set(g, h, lam, n, free, budget):
@@ -152,10 +160,11 @@ def _active_set(g, h, lam, n, free, budget):
     return None
 
 
-def lasso_enumerate(g, h, lam, lam2=0, free=()):
+def lasso_enumerate(g, h, lam, lam2=0, free=(), budget=None):
     """Reference solver: try every support and sign pattern, keep the one
     that satisfies the optimality conditions. Exponential in the number of
-    penalised coefficients."""
+    penalised coefficients. Raises BudgetExceeded when a budget runs out."""
+    budget = budget_or_default(budget)
     g, h, lam = _prepare(g, h, lam, lam2)
     n = len(h)
     free = set(free)
@@ -163,6 +172,7 @@ def lasso_enumerate(g, h, lam, lam2=0, free=()):
     if len(pen) > 16:
         raise DomainError("too many coefficients to enumerate")
     for pattern in product((0, 1, -1), repeat=len(pen)):
+        budget.spend()
         signs = {j: 0 for j in free}
         signs.update({j: s for j, s in zip(pen, pattern) if s})
         beta = solve_support(g, h, lam, signs)
@@ -172,9 +182,9 @@ def lasso_enumerate(g, h, lam, lam2=0, free=()):
             continue
         if not kkt_check(g, h, lam, beta, 0, free):
             return LassoSolution(tuple(beta), tuple(j for j in range(n) if beta[j] != 0),
-                                 objective(g, h, lam, beta), "enumeration")
-    raise DomainError("no sign pattern satisfies the optimality conditions "
-                      "(the problem is degenerate: singular on every candidate support)")
+                                 objective(g, h, lam, beta, 0, free), "enumeration")
+    raise DomainError("no sign pattern satisfies the optimality conditions: the inputs are "
+                      "not the sufficient statistics of a least-squares problem")
 
 
 def lambda_max(h, free=()):

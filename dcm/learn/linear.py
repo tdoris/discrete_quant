@@ -19,7 +19,7 @@ semidefinite.
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, Q, from_float_exact
+from ..core import DimensionError, DomainError, Q, StrictTypeError, from_float_exact
 from ..operators import linalg
 
 
@@ -55,10 +55,21 @@ def ols(xs, ys, intercept=True):
     return linalg.solve(g, h)
 
 
+def _flags(penalise):
+    """Materialise penalty flags once, so that an iterator cannot be read
+    as "all penalised" on a second pass."""
+    if penalise is None:
+        return None
+    flags = list(penalise)
+    if any(not isinstance(v, bool) for v in flags):
+        raise StrictTypeError("penalty flags must be booleans")
+    return flags
+
+
 def _penalty(n, penalise):
     if penalise is None:
         return [Fraction(1)] * n
-    p = [Fraction(int(bool(v))) for v in penalise]
+    p = [Fraction(int(v)) for v in penalise]
     if len(p) != n:
         raise DimensionError("one penalty flag per coefficient is required")
     return p
@@ -69,7 +80,9 @@ def ridge_system(g, h, lam, penalise=None):
     g, h, lam = linalg.matrix(g), linalg.vector(h), Q(lam)
     if lam < 0:
         raise DomainError("the ridge penalty must be non-negative")
-    p = _penalty(len(g), penalise)
+    if len(g) != len(h) or any(len(r) != len(g) for r in g):
+        raise DimensionError("G must be square and match h")
+    p = _penalty(len(g), _flags(penalise))
     return [[g[i][j] + (lam * p[i] if i == j else 0) for j in range(len(g))]
             for i in range(len(g))], h
 
@@ -107,6 +120,7 @@ def certify_ridge(g, h, lam, candidate, penalise=None, mu=None):
     be given, and it is accepted only if G + lam P - mu I is proven positive
     semidefinite here.
     """
+    penalise = _flags(penalise)
     a, rhs = ridge_system(g, h, lam, penalise)
     lam = Q(lam)
     n = len(a)

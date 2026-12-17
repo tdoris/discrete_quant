@@ -56,8 +56,10 @@ def solve_qp(q, c, e=(), d=()):
         if isinstance(feas, linalg.Inconsistent):
             return QpInfeasible(feas.witness)
         null = [] if isinstance(feas, linalg.Unique) else [list(v) for v in feas.basis]
+        x0 = list(feas.solution if isinstance(feas, linalg.Unique) else feas.particular)
     else:
         null = [[Fraction(int(i == j)) for j in range(n)] for i in range(n)]
+        x0 = [Fraction(0)] * n
     # Reduced Hessian Z^t Q Z on the null space of E.
     unique = True
     if null:
@@ -70,13 +72,15 @@ def solve_qp(q, c, e=(), d=()):
             return QpUnbounded(tuple(direction))
         unique = psd.is_pd
         if not unique:
-            # Directions on which the quadratic term vanishes. If the linear
-            # term is not constant along one of them the problem is unbounded.
+            # Feasible directions v on which the quadratic term vanishes.
+            # From a feasible point x0 the objective along v is linear with
+            # slope (Q x0 - c).v; a non-zero slope means unbounded below.
+            grad0 = [a - b for a, b in zip(linalg.matvec(q, x0), c)]
             for w in linalg.nullspace(reduced):
                 v = [sum((a * z[i] for a, z in zip(w, null)), Fraction(0)) for i in range(n)]
-                slope = linalg.dot(c, v)
+                slope = linalg.dot(grad0, v)
                 if slope != 0:
-                    return QpUnbounded(tuple(x if slope > 0 else -x for x in v))
+                    return QpUnbounded(tuple(-x if slope > 0 else x for x in v))
     kkt = [q[i] + [e[k][i] for k in range(m)] for i in range(n)]
     kkt += [e[k] + [Fraction(0)] * m for k in range(m)]
     res = linalg.solve(kkt, c + d)

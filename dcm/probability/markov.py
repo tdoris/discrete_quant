@@ -50,6 +50,9 @@ class Kernel:
 
     def _weights(self, start):
         if isinstance(start, Distribution):
+            outside = [o for o in start.support if o not in self.states]
+            if outside:
+                raise DomainError(f"the start has mass on {outside!r}, which are not states")
             return [start.weight(s) for s in self.states]
         if start in self.states:
             return [int(s == start) for s in self.states]

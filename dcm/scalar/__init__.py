@@ -11,8 +11,8 @@ it works by refinement under a budget and may return ``UNDETERMINED``.
 
 from fractions import Fraction
 
-from ..core import (Budget, Comparison, DomainError, Ordering, Q, ResourceLimit, StrictTypeError,
-                    Unresolved, budget_or_default, is_rational, ordering_of)
+from ..core import (Budget, BudgetExceeded, Comparison, DomainError, Ordering, Q, ResourceLimit,
+                    StrictTypeError, Unresolved, budget_or_default, is_rational, ordering_of)
 from . import computable, symbolic
 from .algebraic import Algebraic
 from .computable import Real, compare_reals
@@ -35,7 +35,7 @@ def compare(a, b, budget=None):
     if isinstance(a, Real) or isinstance(b, Real):
         try:
             return compare_reals(a, b, budget)
-        except Unresolved as exc:
+        except (Unresolved, BudgetExceeded) as exc:
             return Comparison(Ordering.UNDETERMINED, str(exc))
     if isinstance(a, Algebraic) or isinstance(b, Algebraic):
         a = Algebraic.of(a)

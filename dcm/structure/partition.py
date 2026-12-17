@@ -76,7 +76,8 @@ class Partition:
         groups = {}
         for x in self.universe:
             groups.setdefault((self.cell_of(x), other.cell_of(x)), []).append(x)
-        return Partition(groups.values())
+        # cells ordered by (cell of self, cell of other), not by hash order
+        return Partition([groups[k] for k in sorted(groups)])
 
     def join(self, other):
         """Finest common coarsening."""
@@ -95,7 +96,14 @@ class Partition:
                 items = list(c)
                 for y in items[1:]:
                     parent[find(y)] = find(items[0])
-        return Partition.from_labels({x: find(x) for x in self.universe})
+        groups, order = {}, []
+        for c in self.cells:              # components in order of first cell of self
+            root = find(next(iter(c)))
+            if root not in groups:
+                groups[root] = []
+                order.append(root)
+            groups[root].extend(c)
+        return Partition([groups[r] for r in order])
 
     def push_forward(self, weights):
         """Sum element weights {element: w} within each cell."""

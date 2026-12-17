@@ -84,16 +84,18 @@ def most_probable(factors, cardinalities):
     the smallest value of each variable in the order given."""
     sr = sr_mod.MAX_PRODUCT
     best = eliminate(factors, (), sr)
-    assignment, current = {}, list(factors)
+    # ``scale`` carries the factors that have become constants, so no
+    # placeholder axis is ever invented.
+    assignment, current, scale = {}, list(factors), sr.one
     for var, card in cardinalities.items():
         for value in range(card):
             trial = [_fix(f, var, value) for f in current]
             tensors = [t for t in trial if isinstance(t, Tensor)]
-            const = sr.product(t for t in trial if not isinstance(t, Tensor))
+            const = sr.mul(scale, sr.product(t for t in trial if not isinstance(t, Tensor)))
             val = sr.mul(const, eliminate(tensors, (), sr)) if tensors else const
             if val == best:
                 assignment[var] = value
-                current = tensors + ([_scalar(const)] if const != sr.one else [])
+                current, scale = tensors, const
                 break
         else:
             raise DomainError("decoding failed")  # unreachable
@@ -102,10 +104,6 @@ def most_probable(factors, cardinalities):
 
 def _fix(f, var, value):
     return f.slice(**{var: value}) if var in f.axes else f
-
-
-def _scalar(value):
-    return Tensor(("_const",), (1,), [value])
 
 
 def model_count(n_vars, clauses, weights=None):
@@ -175,6 +173,17 @@ class BayesNet:
         self.tables[name] = rows
         return self
 
+    def _assignment(self, values):
+        """Validate {variable: value}: known names, values in range."""
+        values = dict(values)
+        for name, val in values.items():
+            if name not in self.card:
+                raise DomainError(f"unknown variable {name!r}")
+            require_int(val, "value")
+            if not 0 <= val < self.card[name]:
+                raise DomainError(f"value {val} is outside the range of {name!r}")
+        return values
+
     def factors(self):
         out = []
         for name, parents in self.parents.items():
@@ -192,7 +201,10 @@ class BayesNet:
         """Exact distribution of ``variables`` given ``evidence`` {var: value}.
         Outcomes are tuples in the order of ``variables``."""
         variables = tuple(variables)
-        evidence = dict(evidence or {})
+        evidence = self._assignment(evidence or {})
+        unknown = [v for v in variables if v not in self.card]
+        if unknown:
+            raise DomainError(f"unknown variables {unknown!r}")
         if set(variables) & set(evidence):
             raise DomainError("a queried variable is also in the evidence")
         factors = []
@@ -216,6 +228,7 @@ class BayesNet:
 
     def probability(self, evidence):
         """Probability of an assignment to some of the variables."""
+        evidence = self._assignment(evidence)
         factors, const = [], Fraction(1)
         for f in self.factors():
             for var, val in evidence.items():
@@ -231,12 +244,11 @@ class BayesNet:
         """The network after setting variables by intervention: each
         intervened variable loses its parents and takes its value with
         probability one. Conditioning observes; this acts."""
+        interventions = self._assignment(interventions)
         out = BayesNet()
         for name in self.card:
             if name in interventions:
                 val = interventions[name]
-                if not 0 <= val < self.card[name]:
-                    raise DomainError(f"value {val} is outside the range of {name!r}")
                 out.add(name, self.card[name], (), {(): [int(v == val) for v in range(self.card[name])]})
             else:
                 out.add(name, self.card[name], self.parents[name], self.tables[name])

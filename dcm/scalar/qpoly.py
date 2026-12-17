@@ -6,6 +6,7 @@ low-level kernel used by the algebraic-number type and by
 ``dcm.structure.polynomial.Polynomial``.
 """
 
+import math
 from fractions import Fraction
 
 from ..core import DomainError, Q
@@ -74,10 +75,23 @@ def monic(p):
     return scale(p, 1 / p[-1]) if p else ()
 
 
+def primitive(p):
+    """p scaled by a positive rational to coprime integer coefficients.
+    The sign of every coefficient is preserved."""
+    if not p:
+        return ()
+    den = math.lcm(*(c.denominator for c in p))
+    ints = [c.numerator * (den // c.denominator) for c in p]
+    g = math.gcd(*ints)
+    return tuple(Fraction(c // g) for c in ints)
+
+
 def gcd(p, q):
-    """Monic greatest common divisor."""
+    """Monic greatest common divisor. Remainders are kept primitive, which
+    holds coefficient growth to what the inputs require."""
+    p, q = primitive(p), primitive(q)
     while q:
-        p, q = q, divmod_(p, q)[1]
+        p, q = q, primitive(divmod_(p, q)[1])
     return monic(p)
 
 
@@ -116,10 +130,12 @@ def squarefree(p):
 
 
 def sturm(p):
-    """Sturm sequence of a square-free polynomial."""
-    seq = [p, derivative(p)]
+    """Sturm sequence of a square-free polynomial. Each member is scaled by
+    a positive constant (to primitive form), which leaves every sign count
+    unchanged and keeps the coefficients small."""
+    seq = [primitive(p), primitive(derivative(p))]
     while seq[-1]:
-        seq.append(neg(divmod_(seq[-2], seq[-1])[1]))
+        seq.append(primitive(neg(divmod_(seq[-2], seq[-1])[1])))
     seq.pop()
     return seq
 
@@ -162,22 +178,32 @@ def isolate(p):
     seq = sturm(sf)
     bound = root_bound(sf)
 
-    def rec(lo, hi):
+    # Bisection with an explicit work list: close roots need many halvings
+    # and must not consume the interpreter's call stack.
+    out, work = [], [(-bound, bound)]
+    while work:
+        item = work.pop()
+        if item[0] == item[1]:
+            out.append(item)
+            continue
+        lo, hi = item
         n = count_roots(seq, lo, hi)
         if n == 0:
-            return []
+            continue
         if n == 1:
-            return [(lo, hi)]
+            out.append((lo, hi))
+            continue
         mid = (lo + hi) / 2
         if evaluate(sf, mid) == 0:
             eps = (hi - lo) / 4
             while (evaluate(sf, mid - eps) == 0 or evaluate(sf, mid + eps) == 0
                    or count_roots(seq, mid - eps, mid + eps) != 1):
                 eps /= 2
-            return rec(lo, mid - eps) + [(mid, mid)] + rec(mid + eps, hi)
-        return rec(lo, mid) + rec(mid, hi)
-
-    return rec(-bound, bound)
+            work.extend([(mid + eps, hi), (mid, mid), (lo, mid - eps)])
+        else:
+            work.extend([(mid, hi), (lo, mid)])
+    out.sort()
+    return out
 
 
 def refine(sf, lo, hi):
@@ -206,7 +232,12 @@ def resultant(p, q):
         if not r:
             return Fraction(0)
         res *= (-1) ** (dp * dq) * q[-1] ** (dp - degree(r))
-        p, q = q, r
+        # res(q, r) = c**deg(q) * res(q, r / c): continue with a primitive
+        # remainder so that coefficients do not grow geometrically
+        prim = primitive(r)
+        c = r[-1] / prim[-1]
+        res *= c ** dq
+        p, q = q, prim
 
 
 def interpolate(points):

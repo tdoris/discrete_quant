@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import gcd, lcm
 
-from ..core import (BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit,
+from ..core import (BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit, StrictTypeError,
                     budget_or_default, is_int, require_int)
 from ..scalar import semiring as sr_mod
 from ..scalar.modular import next_prime
@@ -45,8 +45,20 @@ def transpose(a):
     return [list(col) for col in zip(*a)] if a else []
 
 
+def _checked(a, sr):
+    """Refuse entries that are not elements of the semiring (floats, bools
+    used as numbers, values of another algebra)."""
+    for row in a:
+        for x in row:
+            if not sr.contains(x):
+                raise StrictTypeError(f"{x!r} is not an element of the {sr.name} semiring")
+    return a
+
+
 def matmul(a, b, sr=RATIONAL):
     """C[i][j] = sum over k of A[i][k] * B[k][j], in the given semiring."""
+    _checked(a, sr)
+    _checked(b, sr)
     (m, n), (n2, p) = shape(a), shape(b)
     if n != n2:
         raise DimensionError(f"cannot multiply {m}x{n} by {n2}x{p}")
@@ -57,12 +69,16 @@ def matmul(a, b, sr=RATIONAL):
 def matvec(a, v, sr=RATIONAL):
     if a and len(a[0]) != len(v):
         raise DimensionError("matrix and vector do not match")
+    _checked(a, sr)
+    _checked([v], sr)
     return [sr.sum(sr.mul(x, y) for x, y in zip(row, v)) for row in a]
 
 
 def matadd(a, b, sr=RATIONAL):
     if shape(a) != shape(b):
         raise DimensionError("shapes differ")
+    _checked(a, sr)
+    _checked(b, sr)
     return [[sr.add(x, y) for x, y in zip(r, s)] for r, s in zip(a, b)]
 
 
@@ -202,14 +218,19 @@ def rank_mod(a, p):
     return r
 
 
-def rank_witness(ints, target, start=(1 << 31)):
-    """A prime modulo which the integer matrix has the given rank."""
+def rank_witness(claims, start=(1 << 31)):
+    """A prime modulo which every (integer matrix, rank) claim holds.
+
+    The claimed ranks must be the true rational ranks. Then only the
+    finitely many primes dividing one particular non-zero minor of each
+    matrix fail, so the search terminates; it is not cut off, because a
+    cut-off would turn bad luck into a false statement about the matrix.
+    """
     p = start
-    for _ in range(64):
+    while True:
         p = next_prime(p)
-        if rank_mod(ints, p) == target:
+        if all(rank_mod(m, p) == r for m, r in claims):
             return p
-    raise DomainError("no rank witness found")  # needs 64 primes dividing a minor
 
 
 # ---- solving ------------------------------------------------------------
@@ -227,7 +248,8 @@ class Unique:
 @dataclass(frozen=True)
 class AffineFamily:
     """Every solution is ``particular`` plus a combination of ``basis``.
-    ``prime`` certifies rank(A) >= rank, so the basis is complete."""
+    Modulo ``prime`` the row-scaled A has the stated rank and the row-scaled
+    basis vectors are independent, so the basis is complete."""
 
     particular: tuple
     basis: tuple
@@ -308,9 +330,12 @@ def solve(a, h, budget=None):
         for i, c in enumerate(pivots):
             v[c] = -aug[i][f]
         basis.append(tuple(v))
-    prime = rank_witness(integerise(a)[0], r)
+    ints = integerise(a)[0]
     if not free:
-        return Unique(tuple(particular), prime)
+        return Unique(tuple(particular), rank_witness([(ints, r)]))
+    # one prime must witness both the rank of A and the independence of the basis
+    basis_ints = integerise([list(v) for v in basis])[0]
+    prime = rank_witness([(ints, r), (basis_ints, len(basis))])
     return AffineFamily(tuple(particular), tuple(basis), r, prime)
 
 

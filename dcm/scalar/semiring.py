@@ -55,6 +55,7 @@ class Semiring:
     has_negation: bool = False    # a ring
     has_division: bool = False    # a field
     ordered: bool = False
+    divide: Callable = None       # exact division, for fields
 
     def check(self, x):
         if not self.contains(x):
@@ -81,9 +82,9 @@ class Semiring:
     def div(self, a, b):
         if not self.has_division:
             raise DomainError(f"the {self.name} semiring has no division")
-        if b == 0:
+        if b == self.zero:
             raise DomainError("division by zero")
-        return a / b
+        return self.divide(self.check(a), self.check(b))
 
 
 def _min_add(a, b):
@@ -116,7 +117,7 @@ INTEGER = Semiring("integer", 0, 1, lambda a, b: a + b, lambda a, b: a * b, is_i
                    has_negation=True, ordered=True)
 RATIONAL = Semiring("rational", Fraction(0), Fraction(1), lambda a, b: a + b,
                     lambda a, b: a * b, is_rational, has_negation=True, has_division=True,
-                    ordered=True)
+                    ordered=True, divide=lambda a, b: Fraction(a) / Fraction(b))
 
 ALL = (COUNTING, BOOLEAN, MIN_PLUS, MAX_PRODUCT, NONNEG_RATIONAL, INTEGER, RATIONAL)
 
@@ -127,7 +128,7 @@ def modular(p):
 
     return Semiring(f"integers mod {p}", Mod(0, p), Mod(1, p), lambda a, b: a + b,
                     lambda a, b: a * b, lambda x: isinstance(x, Mod) and x.modulus == p,
-                    has_negation=True, has_division=is_prime(p))
+                    has_negation=True, has_division=is_prime(p), divide=lambda a, b: a / b)
 
 
 def check_laws(sr, samples):
