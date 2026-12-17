@@ -17,6 +17,9 @@ clarity rather than speed.
 | `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds` | §4, §13 |
 | `baselines.py` | Float64 opponents: naive, corrected two-pass, Welford, Chan–Golub–LeVeque pairwise. Outside the strict core. | §4, §11 A1 |
 | `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
+| `realdata.py` | Exact corporate-action-adjusted returns from unadjusted closes, splits and dividends; validation against Bloomberg adjusted closes | §3, §11 |
+| `real_parity.py` | A1 parity on real daily data | §11 A1 |
+| `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
 
 The specification is in `reference/` (original `.docx` and a plain-text
 conversion).
@@ -66,10 +69,22 @@ python3 -m discrete.parity
 
 Prints float64-versus-exact error on identical integer inputs, float64 and
 quantised returns against exact rational returns, how far each computation
-moves under reordering and repartitioning, and runtime. Synthetic data
-only so far.
+moves under reordering and repartitioning, and runtime, on synthetic data.
+
+For real daily data:
+
+```
+Rscript discrete/tools/fetch_daily.R                 # needs streamline and Bloomberg
+uv venv discrete/.venv --python 3.12
+uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
+discrete/.venv/bin/python -m discrete.real_parity
+```
+
+The fetch writes CSVs to `discrete/data/`, which is git-ignored: market data
+stays out of the repository. numpy and pandas are needed only for the
+research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-A1 parity on real daily data, the portfolio Gram matrix and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
+The portfolio Gram matrix and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
 event clocks (§6–7), and the effective-dated rules registry.

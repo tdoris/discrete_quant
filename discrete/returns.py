@@ -1,5 +1,7 @@
 """Exact returns, fixed-point quantisation and discrete log coordinates."""
 
+from math import lcm
+
 from .errors import ScaleMismatchError, StrictTypeError, UndefinedError, UnitMismatchError
 from .money import Money
 from .rational import Rational, div_round_half_even
@@ -168,3 +170,17 @@ def log_state(price, anchor, q):
     binned returns drift. Always difference anchored states.
     """
     return log_bin(gross_return(anchor, price), q)
+
+
+def common_denominator(values):
+    """Integers ``n_i`` and a positive ``L`` with ``values[i] == n_i / L``.
+
+    Puts a rational series on one exact integer scale, so it can go through
+    the integer ``Moments`` accumulator with ``scale=L`` and lose nothing.
+    ``L`` is the lcm of the denominators and can be very large.
+    """
+    values = list(values)
+    if not all(isinstance(v, Rational) for v in values):
+        raise StrictTypeError("common_denominator expects Rationals")
+    scale = lcm(*(v.den for v in values)) if values else 1
+    return [v.num * (scale // v.den) for v in values], scale

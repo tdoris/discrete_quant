@@ -36,6 +36,7 @@ from .radical import RadicalRatio
 from .rational import Ordering, Rational, compare_rational, div_round_half_even
 from .returns import (
     ScaledInt,
+    common_denominator,
     gross_return,
     log_bin,
     log_state,
@@ -48,7 +49,7 @@ __all__ = [
     "Money", "OffLadderError", "Ordering", "RadicalRatio", "Rational", "RationalMoments",
     "RollingMoments", "ScaleMismatchError", "ScaledInt", "StrictTypeError",
     "TickState", "UndefinedError", "UnitMismatchError", "compare_correlation",
-    "compare_correlations", "compare_rational", "correlation_above",
+    "common_denominator", "compare_correlations", "compare_rational", "correlation_above",
     "decode_price", "div_round_half_even", "encode_price", "gross_return",
     "log_bin", "log_state", "moment_bit_bounds", "monetary_distance",
     "net_return", "quantise_return", "tick_distance",
