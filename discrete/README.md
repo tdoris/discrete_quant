@@ -26,6 +26,7 @@ clarity rather than speed.
 | `dynamics.py` | `TransitionCounts`, `TransitionMatrix` (exact powers, certified fixed-point bounds, stationary distribution), `HoldingTimes`, graph Laplacians and polynomial filters, word and subsequence counts | §8 |
 | `experiments/design.py` | Frozen design of the Track B walk-forward experiments: horizons, partitions, feature sets, endpoints, bootstrap | §11 |
 | `experiments/run.py` | Runs B1–B4 on the real panel; the holdout only with `--holdout` | §11 B1–B4 |
+| `native/` | C++ kernels (128-bit, overflow checked) for the fixed-scale integer path: moments, pair moments, Gram matrix, Kendall counts, path statistics, event counts. Build with `sh discrete/native/build.sh` | §4–7 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `real_dynamics.py` | Direction-state Markov models on real daily data: exact transitions, run lengths, out-of-sample order comparison | §8 |
 | `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
@@ -88,6 +89,7 @@ For real daily data:
 Rscript discrete/tools/fetch_daily.R "SPX Index" discrete/data_sp500
 uv venv discrete/.venv --python 3.12
 uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
+sh discrete/native/build.sh                           # optional C++ kernels; needs g++
 discrete/.venv/bin/python -m discrete.real_parity discrete/data_sp500 5000 5000
 discrete/.venv/bin/python -m discrete.real_paths  discrete/data_sp500
 discrete/.venv/bin/python -m discrete.real_dynamics discrete/data_sp500

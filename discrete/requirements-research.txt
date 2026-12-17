@@ -1,3 +1,4 @@
 # Research-only dependencies. The exact core (discrete/*.py) needs none of these.
 numpy
 pandas
+pybind11

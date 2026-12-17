@@ -2,3 +2,4 @@ data/
 data_*/
 .venv/
 __pycache__/
+*.so
