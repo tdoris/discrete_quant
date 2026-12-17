@@ -51,7 +51,7 @@ A module imports only from the layers below it.
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 9,300 lines of source and 2,700 lines of tests.
+The package has about 9,400 lines of source and 2,800 lines of tests (194 tests).
 
 ## The five contracts
 
