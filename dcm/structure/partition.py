@@ -14,7 +14,7 @@ stated rule.
 from fractions import Fraction
 from itertools import product
 
-from ..core import DimensionError, DomainError, Q, is_int
+from ..core import DimensionError, DomainError, Q, StrictTypeError, is_int, require_int
 
 
 class Partition:
@@ -202,10 +202,25 @@ class Hierarchy:
             total *= comb(w + k - 1, k - 1)
         return total
 
+    def _masses(self, weights, level):
+        """Non-negative masses on a level that has a finer level above it."""
+        require_int(level, "level")
+        if not 0 <= level < len(self.sizes) - 1:
+            raise DomainError("no finer level to refine to")
+        weights = [w if is_int(w) else Q(w) for w in weights]
+        if len(weights) != self.sizes[level]:
+            raise DimensionError("weights do not match the level")
+        if any(w < 0 for w in weights):
+            raise DomainError("masses must be non-negative")
+        return weights
+
     def refine_even(self, weights, level):
         """Split each integer mass as evenly as possible over its fibre; the
         remainder goes to the first states of the fibre. Preserves the
         coarse weights exactly."""
+        weights = self._masses(weights, level)
+        if any(not is_int(w) for w in weights):
+            raise StrictTypeError("even refinement splits integer masses")
         out = [0] * self.sizes[level + 1]
         for s, w in enumerate(weights):
             fib = self.fibre(level, s)
@@ -218,8 +233,12 @@ class Hierarchy:
         """Split each mass in proportion to prior weights on level+1,
         returning rationals. A fibre with zero prior mass and positive
         weight has no proportional refinement."""
+        weights = self._masses(weights, level)
+        prior = [Q(v) for v in prior]
         if len(prior) != self.sizes[level + 1]:
             raise DimensionError("prior does not match the finer level")
+        if any(v < 0 for v in prior):
+            raise DomainError("prior weights must be non-negative")
         out = [Fraction(0)] * self.sizes[level + 1]
         for s, w in enumerate(weights):
             fib = self.fibre(level, s)

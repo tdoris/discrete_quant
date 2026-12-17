@@ -403,6 +403,9 @@ def evaluate(e, env=None):
         if isinstance(e, Mul):
             vals = [go(f) for f in e.factors]   # every factor is checked for its domain
             if any(isinstance(v, Fraction) and v == 0 for v in vals):
+                for v in vals:                  # a lazy real is defined only if it encloses
+                    if isinstance(v, Real):
+                        v.enclose(0)
                 return Fraction(0)              # an exact zero times a defined value
             return _fold(vals, lambda a, b: a * b)
         if isinstance(e, Pow):

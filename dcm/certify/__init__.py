@@ -139,7 +139,7 @@ def _rank_mod(rows, p):
 
 
 def _prime(p):
-    _need(is_int(p) and p > 2, "certificate prime must be an odd prime")
+    _need(is_int(p) and p >= 2, "certificate modulus must be a prime")
     _need(is_prime(p), "certificate modulus is not prime")
     return p
 

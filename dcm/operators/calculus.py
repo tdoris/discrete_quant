@@ -9,7 +9,7 @@ boundary constant.
 from fractions import Fraction
 from math import comb
 
-from ..core import DimensionError, DomainError, Q, require_int
+from ..core import DimensionError, DomainError, Q, require_exact, require_int
 from ..scalar import qpoly
 
 
@@ -18,7 +18,7 @@ def difference(values, order=1):
     require_int(order, "order")
     if order < 0:
         raise DomainError("order must be non-negative")
-    out = list(values)
+    out = require_exact(values)
     for _ in range(order):
         out = [b - a for a, b in zip(out, out[1:])]
     return out
@@ -27,6 +27,8 @@ def difference(values, order=1):
 def delta(f, order=1):
     """The forward difference operator applied to a callable."""
     require_int(order, "order")
+    if order < 0:
+        raise DomainError("order must be non-negative")
 
     def g(k):
         return sum((-1) ** (order - j) * comb(order, j) * f(k + j) for j in range(order + 1))
@@ -125,4 +127,7 @@ def product_rule_holds(f, g, k):
 
 def newton_interpolate(xs, ys):
     """The interpolating polynomial through the given points."""
+    xs, ys = list(xs), list(ys)
+    if len(xs) != len(ys):
+        raise DimensionError("abscissae and ordinates differ in length")
     return list(qpoly.interpolate(list(zip(xs, ys))))

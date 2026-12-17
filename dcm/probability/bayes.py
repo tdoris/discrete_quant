@@ -38,6 +38,9 @@ class Belief:
         """Multiply by likelihood weights {hypothesis: weight}. The weights
         need only be proportional to the likelihoods, on a common scale
         across hypotheses. Returns a new Belief."""
+        require_int(count, "count")
+        if count < 0:
+            raise DomainError("an observation count is non-negative")
         missing = [h for h in self.weights if h not in likelihood]
         if missing:
             raise DomainError(f"no likelihood for hypotheses {missing!r}")
@@ -89,8 +92,8 @@ class Urn:
 
     def observe(self, outcome):
         """Return the urn after seeing a success (True/1) or failure."""
-        if outcome not in (0, 1, True, False):
-            raise DomainError("an outcome is 0 or 1")
+        if not isinstance(outcome, (int, bool)) or outcome not in (0, 1):
+            raise DomainError("an outcome is 0 or 1 (or a bool)")
         if outcome:
             return Urn(self.success + 1, self.failure, self.start)
         return Urn(self.success, self.failure + 1, self.start)

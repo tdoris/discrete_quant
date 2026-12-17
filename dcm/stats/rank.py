@@ -9,13 +9,13 @@ pairs; tau-a is rational, and tau-b and Spearman's rho are exact
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError
+from ..core import DimensionError, DomainError, require_exact
 from .sufficient import Correlation, Gram
 
 
 def midranks(values):
     """Ranks 1..n with tied values sharing the mean of their positions."""
-    values = list(values)
+    values = require_exact(values, "an observation")
     order = sorted(range(len(values)), key=lambda i: values[i])
     out = [None] * len(values)
     i = 0
@@ -55,7 +55,7 @@ class KendallCounts:
 
 
 def kendall(xs, ys):
-    xs, ys = list(xs), list(ys)
+    xs, ys = require_exact(xs, "an observation"), require_exact(ys, "an observation")
     if len(xs) != len(ys):
         raise DimensionError("samples differ in length")
     c = d = tx = ty = tb = 0

@@ -31,6 +31,10 @@ def egcd(a, b):
 
 
 def inv_mod(a, m):
+    require_int(a, "a")
+    require_int(m, "modulus")
+    if m < 1:
+        raise DomainError("the modulus must be positive")
     g, x, _ = egcd(a % m, m)
     if g != 1:
         raise DomainError(f"{a} has no inverse modulo {m}")
@@ -229,10 +233,10 @@ class Mod:
         return Mod(pow(self.value, n, self.modulus), self.modulus)
 
     def __eq__(self, o):
+        # Only residues of the same modulus are equal. An int is not a
+        # residue: Mod(1, 3) == 4 would make equality non-transitive.
         if isinstance(o, Mod):
             return self.modulus == o.modulus and self.value == o.value
-        if is_int(o):
-            return self.value == o % self.modulus
         return NotImplemented
 
     def __hash__(self):
@@ -345,6 +349,9 @@ class Fixed:
 
 def fits(value, bits, signed=True):
     require_int(value, "value")
+    require_int(bits, "bits")
+    if bits < 1:
+        raise DomainError("a machine width is at least one bit")
     if signed:
         return -(1 << (bits - 1)) <= value < (1 << (bits - 1))
     return 0 <= value < (1 << bits)

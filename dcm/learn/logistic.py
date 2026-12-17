@@ -14,7 +14,7 @@ routes are provided.
 
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, Q, require_int
+from ..core import DimensionError, DomainError, Q, require_int, is_int
 from ..scalar import compare, computable
 from ..scalar.computable import Real
 from ..structure.weighted import Distribution
@@ -38,11 +38,7 @@ class NaiveBayes:
         self.feature_counts = {}
 
     def observe(self, row, label):
-        if len(row) != len(self.card):
-            raise DimensionError("row has the wrong number of features")
-        for v, c in zip(row, self.card):
-            if not isinstance(v, int) or not 0 <= v < c:
-                raise DomainError(f"feature value {v!r} is out of range")
+        row = self._row(row)
         self.class_counts[label] = self.class_counts.get(label, 0) + 1
         table = self.feature_counts.setdefault(label, [[0] * c for c in self.card])
         for j, v in enumerate(row):
@@ -50,14 +46,27 @@ class NaiveBayes:
         return self
 
     def fit(self, rows, labels):
+        rows, labels = list(rows), list(labels)
+        if len(rows) != len(labels):
+            raise DimensionError("rows and labels differ in length")
         for r, lab in zip(rows, labels):
             self.observe(r, lab)
         return self
+
+    def _row(self, row):
+        row = list(row)
+        if len(row) != len(self.card):
+            raise DimensionError("row has the wrong number of features")
+        for v, c in zip(row, self.card):
+            if not is_int(v) or not 0 <= v < c:
+                raise DomainError(f"feature value {v!r} is out of range")
+        return row
 
     def weights(self, row):
         """Unnormalised posterior weight of each class, as exact rationals."""
         if not self.class_counts:
             raise DomainError("no observations")
+        row = self._row(row)
         out = {}
         for label, n in self.class_counts.items():
             w = Fraction(n)
@@ -82,15 +91,26 @@ class NaiveBayes:
         return tied[0], tied
 
 
-def _margins(beta, xs, ys):
+def _data(beta, xs, ys):
+    """Validated copies: coefficients, rows and 0/1 labels. Inputs are read
+    once, so iterators are safe."""
     beta = [Q(b) for b in beta]
+    rows = [[Q(v) for v in row] for row in xs]
+    ys = list(ys)
+    if len(rows) != len(ys):
+        raise DimensionError("observations and labels differ in length")
+    if any(len(row) != len(beta) for row in rows):
+        raise DimensionError("row and coefficients differ in length")
+    if any(not is_int(y) or y not in (0, 1) for y in ys):
+        raise DomainError("labels must be the ints 0 or 1")
+    return beta, rows, ys
+
+
+def _margins(beta, xs, ys):
+    beta, rows, ys = _data(beta, xs, ys)
     out = []
-    for row, y in zip(xs, ys):
-        if y not in (0, 1):
-            raise DomainError("labels must be 0 or 1")
-        if len(row) != len(beta):
-            raise DimensionError("row and coefficients differ in length")
-        z = sum((Q(v) * b for v, b in zip(row, beta)), Fraction(0))
+    for row, y in zip(rows, ys):
+        z = sum((v * b for v, b in zip(row, beta)), Fraction(0))
         out.append(z if y == 1 else -z)
     return out
 
@@ -112,17 +132,18 @@ def compare_log_loss(beta_a, beta_b, xs, ys, budget=None):
     """Comparison of the losses of two candidates: LESS means beta_a fits
     better. UNDETERMINED when they cannot be separated within the budget
     (in particular when the two candidates are the same)."""
+    xs, ys = [list(row) for row in xs], list(ys)
     return compare(log_loss(beta_a, xs, ys), log_loss(beta_b, xs, ys), budget)
 
 
 def gradient_enclosure(beta, xs, ys, bits=40):
     """Rational intervals containing each component of the loss gradient."""
-    beta = [Q(b) for b in beta]
+    beta, rows, ys = _data(beta, xs, ys)
     out = [Real.of(0)] * len(beta)
-    for row, y in zip(xs, ys):
-        z = sum((Q(v) * b for v, b in zip(row, beta)), Fraction(0))
+    for row, y in zip(rows, ys):
+        z = sum((v * b for v, b in zip(row, beta)), Fraction(0))
         resid = sigmoid(z) - y
         for j, v in enumerate(row):
-            if Q(v) != 0:
-                out[j] = out[j] + resid * Q(v)
+            if v != 0:
+                out[j] = out[j] + resid * v
     return [r.enclose(bits) for r in out]

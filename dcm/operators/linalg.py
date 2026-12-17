@@ -34,7 +34,11 @@ def vector(xs):
 
 
 def shape(a):
-    return len(a), (len(a[0]) if a else 0)
+    """(rows, columns). A ragged matrix is refused."""
+    cols = len(a[0]) if a else 0
+    if any(len(row) != cols for row in a):
+        raise DimensionError("matrix rows differ in length")
+    return len(a), cols
 
 
 def identity(n, sr=RATIONAL):
@@ -67,7 +71,7 @@ def matmul(a, b, sr=RATIONAL):
 
 
 def matvec(a, v, sr=RATIONAL):
-    if a and len(a[0]) != len(v):
+    if a and shape(a)[1] != len(v):
         raise DimensionError("matrix and vector do not match")
     _checked(a, sr)
     _checked([v], sr)
@@ -226,6 +230,7 @@ def rank_witness(claims, start=(1 << 31)):
     matrix fail, so the search terminates; it is not cut off, because a
     cut-off would turn bad luck into a false statement about the matrix.
     """
+    claims = list(claims)
     p = start
     while True:
         p = next_prime(p)
@@ -277,7 +282,8 @@ def _eliminate(aug, ncols, budget):
             continue
         aug[r], aug[pivot] = aug[pivot], aug[r]
         lead = aug[r][c]
-        aug[r] = [x / lead for x in aug[r]]
+        budget.spend()
+        aug[r] = [budget.check(x / lead) for x in aug[r]]
         for i in range(rows):
             if i != r and aug[i][c] != 0:
                 f = aug[i][c]

@@ -19,7 +19,7 @@ meanings.
 
 from fractions import Fraction
 
-from ..core import DomainError, Ordering, StrictTypeError, ordering_of
+from ..core import DomainError, Ordering, Q, StrictTypeError, ordering_of
 from ..scalar import computable
 from ..scalar.computable import Real
 from ..structure.weighted import Distribution
@@ -41,6 +41,16 @@ def entropy_form(dist):
     return Fraction(d.total ** d.total, den), d.total
 
 
+def _base(base):
+    """A logarithm base: positive and not 1 (log 1 = 0 would divide by zero)."""
+    if isinstance(base, Real):
+        return base
+    base = Q(base)
+    if base <= 0 or base == 1:
+        raise DomainError("a logarithm base is positive and different from 1")
+    return base
+
+
 def entropy(dist, base=None):
     """Entropy as a computable real, in nats or in the given log base."""
     d = _dist(dist)
@@ -49,7 +59,7 @@ def entropy(dist, base=None):
         if w > 1:
             total = total + computable.log(w) * w
     h = computable.log(d.total) - total / d.total if d.total > 1 else Real.of(0)
-    return h / computable.log(base) if base is not None else h
+    return h / computable.log(_base(base)) if base is not None else h
 
 
 def compare_entropy(p, q):
@@ -95,7 +105,7 @@ def kl_form(p, q):
 def kl_divergence(p, q, base=None):
     r, w = kl_form(p, q)
     out = computable.log(r) / w if r != 1 else Real.of(0)
-    return out / computable.log(base) if base is not None else out
+    return out / computable.log(_base(base)) if base is not None else out
 
 
 def cross_entropy(p, q, base=None):
@@ -109,7 +119,7 @@ def cross_entropy(p, q, base=None):
             raise DomainError("cross entropy is infinite: p has mass outside the support of q")
         if wq != q.total:
             total = total + computable.log(Fraction(q.total, wq)) * Fraction(wp, p.total)
-    return total / computable.log(base) if base is not None else total
+    return total / computable.log(_base(base)) if base is not None else total
 
 
 def mutual_information_form(joint):
@@ -129,7 +139,7 @@ def mutual_information_form(joint):
 def mutual_information(joint, base=None):
     r, w = mutual_information_form(joint)
     out = computable.log(r) / w if r != 1 else Real.of(0)
-    return out / computable.log(base) if base is not None else out
+    return out / computable.log(_base(base)) if base is not None else out
 
 
 def is_independent(joint):

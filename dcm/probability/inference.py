@@ -83,6 +83,7 @@ def most_probable(factors, cardinalities):
     max-product elimination and sequential decoding. Ties are broken toward
     the smallest value of each variable in the order given."""
     sr = sr_mod.MAX_PRODUCT
+    factors = list(factors)
     best = eliminate(factors, (), sr)
     # ``scale`` carries the factors that have become constants, so no
     # placeholder axis is ever invented.

@@ -10,7 +10,7 @@ iteration then terminates exactly, at a fixed point of the assignment.
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, Q
+from ..core import DimensionError, DomainError, Q, require_int
 
 EMPTY_POLICIES = ("error", "keep", "drop")
 
@@ -103,6 +103,9 @@ def nearest(points, query, k):
     the indices tied with the k-th at the boundary but left out."""
     points = _points(points)
     q = tuple(Q(c) for c in query)
+    if len(q) != len(points[0]):
+        raise DimensionError("query and points differ in dimension")
+    require_int(k, "k")
     if not 1 <= k <= len(points):
         raise DomainError("k out of range")
     ranked = sorted(range(len(points)), key=lambda i: (squared_distance(points[i], q), i))

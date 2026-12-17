@@ -55,10 +55,14 @@ class Tensor:
     def from_nested(cls, axes, nested, zero=0, storage=None):
         shape, level = [], nested
         for _ in axes:
+            if not isinstance(level, (list, tuple)) or not level:
+                raise DimensionError("nesting is shallower than the axes, or empty")
             shape.append(len(level))
             level = level[0]
         flat = [nested]
-        for _ in axes:
+        for extent in shape:
+            if any(not isinstance(sub, (list, tuple)) or len(sub) != extent for sub in flat):
+                raise DimensionError("nested data is ragged")
             flat = [x for sub in flat for x in sub]
         return cls(axes, shape, flat, zero, storage)
 
@@ -230,6 +234,10 @@ def contract(tensors, output, sr=sr_mod.RATIONAL):
     output = tuple(output)
     if not tensors:
         raise DimensionError("contract needs at least one tensor")
+    for t in tensors:
+        for v in (t._dense if t._dense is not None else t._sparse.values()):
+            if not sr.contains(v):
+                raise StrictTypeError(f"{v!r} is not an element of the {sr.name} semiring")
     extents = {}
     for t in tensors:
         if t.zero != sr.zero:

@@ -151,6 +151,16 @@ class ResourceLimit:
     reason: str = ""
 
 
+def require_exact(values, what="value"):
+    """Refuse floats and bools among values that are about to be compared
+    or combined with native operators."""
+    values = list(values)
+    for v in values:
+        if isinstance(v, (float, bool)):
+            raise StrictTypeError(f"{what} must be exact, got {type(v).__name__} {v!r}")
+    return values
+
+
 class Budget:
     """Resource limits for one call.
 
@@ -173,6 +183,8 @@ class Budget:
         self.spent = 0
 
     def spend(self, n=1):
+        if not is_int(n) or n < 0:
+            raise DomainError("a budget is spent in non-negative whole steps")
         self.spent += n
         if self.steps is not None and self.spent > self.steps:
             raise BudgetExceeded(f"step budget of {self.steps} exhausted")

@@ -7,7 +7,7 @@ so on empty input they raise unless a default is given.
 
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, Q, is_rational
+from ..core import DimensionError, DomainError, Q, is_rational, require_exact
 from ..scalar import semiring as sr_mod
 
 _MISSING = object()
@@ -26,7 +26,7 @@ def count(values, where=None):
 
 
 def _extreme(values, default, better, name):
-    it = iter(values)
+    it = iter(require_exact(values))
     try:
         best = next(it)
     except StopIteration:

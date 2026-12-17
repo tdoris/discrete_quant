@@ -188,5 +188,130 @@ class Probability(unittest.TestCase):
         self.assertEqual(outs, {"[1, 2] [3, 4]\n"})
 
 
+
+# ---- second review ---------------------------------------------------------
+
+import operator
+
+from dcm.core import DimensionError
+from dcm.dynamics.system import cycle_brent
+from dcm.information.entropy import entropy
+from dcm.learn.cluster import nearest
+from dcm.learn.logistic import NaiveBayes, compare_log_loss, gradient_enclosure, log_loss
+from dcm.learn.quantised import exhaustive, select_resolution
+from dcm.learn.tree import fit_tree
+from dcm.operators import aggregate as AG
+from dcm.operators import calculus, combinatorics
+from dcm.operators.linalg import matvec, rank_mod, rank_witness
+from dcm.operators.spectral import eigenvectors
+from dcm.optimise.search import integer_program
+from dcm.probability.bayes import Belief, Urn
+from dcm.scalar.interval import Interval
+from dcm.scalar.modular import Mod, checked, inv_mod
+from dcm.scalar.semiring import Semiring
+from dcm.stats.rank import kendall
+from dcm.structure.partition import Hierarchy
+from dcm.structure.polynomial import Polynomial, Series
+from dcm.structure.weighted import Evidence
+
+
+class SecondReview(unittest.TestCase):
+    def test_zero_times_an_undefined_real(self):
+        x = S.Sym("x")
+        with self.assertRaises(DomainError):
+            S.evaluate(0 * S.log(-S.exp(x)), {x: 0})
+        self.assertEqual(S.evaluate(0 * S.log(S.exp(x)), {x: 0}), 0)
+
+    def test_inputs_given_as_iterators(self):
+        self.assertIs(compare_log_loss([0], [0], iter([[1]]), iter([1]), Budget(precision=32)).ordering,
+                      Ordering.UNDETERMINED)
+        (iv,) = gradient_enclosure([0], [iter([1])], [1], bits=8)
+        self.assertTrue(iv.contains(F(-1, 2)))
+        p = rank_witness(iter([([[6]], 1)]), start=1)
+        self.assertEqual(rank_mod([[6]], p), 1)
+        g = [[9, 8, 2, -4], [8, 8, 0, -2], [2, 0, 12, 2], [-4, -2, 2, 9]]
+        h = [-1, -2, -8, -9]
+        self.assertEqual(lasso(iter(g), iter(h), 1, free=(3,)), lasso(g, h, 1, free=(3,)))
+        self.assertEqual(most_probable(iter([Tensor(("x",), (2,), [1, 2])]), {"x": 2}), ({"x": 1}, 2))
+
+    def test_custom_field_division(self):
+        s = Semiring("Q", F(0), F(1), operator.add, operator.mul, lambda x: isinstance(x, F),
+                     has_division=True)
+        self.assertEqual(s.div(F(1), F(2)), F(1, 2))
+
+    def test_bit_and_step_budgets(self):
+        for call in (lambda: solve_lp([3], [[F(1, 3)]], [0], Budget(bits=2)),
+                     lambda: solve_lp([-3], [[-1]], [-3], Budget(bits=2)),
+                     lambda: lasso([[1]], [8], 0, budget=Budget(bits=1)),
+                     lambda: solve([[1]], [8], Budget(bits=1)),
+                     lambda: integer_program([3], [[1]], [3], Budget(bits=1)),
+                     lambda: cycle_brent(lambda x: x, 0, Budget(steps=0))):
+            self.assertIsInstance(call(), ResourceLimit)
+        for f in (solve_dixon, solve_multimodular):
+            b = Budget(steps=1)
+            b.spend()
+            self.assertIsInstance(f([[1]], [1], budget=b), ResourceLimit)
+        with self.assertRaises(DomainError):
+            Budget(steps=5).spend(-1)
+
+    def test_equality_agrees_with_hashing(self):
+        self.assertNotEqual(Mod(1, 3), 1)
+        self.assertNotEqual(Mod(1, 3), 4)
+        self.assertEqual(Mod(1, 3) + 3, Mod(1, 3))        # coercion in arithmetic remains
+        self.assertIn(1, {Polynomial([1])})
+        self.assertIn(0, {Polynomial([])})
+
+    def test_dimension_checks(self):
+        for call in (lambda: matvec([[1, 2], [3]], [1, 1]),
+                     lambda: Tensor.from_nested(("x", "y"), [[1, 2], [3], [4, 5, 6]]),
+                     lambda: calculus.newton_interpolate([0, 1], [2]),
+                     lambda: nearest([[0, 100], [1, 0]], [0], 1),
+                     lambda: log_loss([0], [[1], [1]], [1]),
+                     lambda: gradient_enclosure([1], [[1, 1]], [1], bits=4),
+                     lambda: NaiveBayes([2]).fit([[0], [1]], ["a", "b"]).posterior([])):
+            with self.assertRaises(DimensionError):
+                call()
+
+    def test_domain_checks(self):
+        h = Hierarchy.dyadic(2)
+        nb = NaiveBayes([2]).fit([[0], [1]], ["a", "b"])
+        for call in (lambda: h.refine_proportional([1], 0, [-1, 2]),
+                     lambda: nb.posterior([-1]), lambda: nb.posterior([2]),
+                     lambda: gradient_enclosure([0], [[1]], [2], bits=4),
+                     lambda: Interval(1).sqrt(-1), lambda: checked(0, bits=0), lambda: inv_mod(1, 0),
+                     lambda: exhaustive([[1]], [1], 1, 1, -1),
+                     lambda: select_resolution([[1]], [1], 1, 1, []),
+                     lambda: calculus.delta(lambda k: k, -1),
+                     lambda: entropy(Distribution(1, 1), base=1)):
+            with self.assertRaises(DomainError):
+                call()
+        with self.assertRaises(StrictTypeError):
+            h.refine_even([F(1, 2)], 0)
+        self.assertEqual(Evidence({"a": 1}) - Evidence({"b": 0}), Evidence({"a": 1}))
+        self.assertEqual(combinatorics.series_inverse([1], 0), [])
+
+    def test_inexact_inputs_are_refused(self):
+        for call in (lambda: Tensor(("x",), (1,), [0.1]).total(),
+                     lambda: Tensor(("x",), (1,), [True]).total(),
+                     lambda: eigenvectors([[1]], 1.0),
+                     lambda: calculus.difference([0.1, 0.2]),
+                     lambda: combinatorics.stirling2(3.0, 2.0),
+                     lambda: kendall([float("nan"), 1], [0, 1]),
+                     lambda: AG.minimum([0.1, 1]),
+                     lambda: Belief({"a": 1}).update({"a": 1}, count=0.5),
+                     lambda: Series([1]) * True):
+            with self.assertRaises(StrictTypeError):
+                call()
+        with self.assertRaises(DomainError):
+            Urn(1, 1).observe(1.0)
+
+    def test_tree_ties_go_to_the_lowest_feature(self):
+        self.assertEqual(fit_tree([[0, 0], [1, 1]], ["a", "b"], features=[1, 0]).feature, 0)
+
+    def test_certificate_with_prime_two(self):
+        r = solve_dixon([[1]], [1], p=2)
+        self.assertIsInstance(verify(LinearSystem(((1,),), (1,)), r), Valid)
+
+
 if __name__ == "__main__":
     unittest.main()

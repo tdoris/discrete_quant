@@ -156,7 +156,7 @@ class Evidence:
         for k, v in other.counts.items():
             if out.get(k, 0) < v:
                 raise DomainError(f"cannot retract {v} observations of {k!r}: only {out.get(k, 0)} held")
-            out[k] -= v
+            out[k] = out.get(k, 0) - v
         return Evidence(out)
 
     def empirical(self):

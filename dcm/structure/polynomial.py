@@ -147,6 +147,9 @@ class Polynomial:
         return NotImplemented if o is None else self.coeffs == o.coeffs
 
     def __hash__(self):
+        # a constant polynomial equals its scalar, so it must hash like it
+        if len(self.coeffs) <= 1:
+            return hash(self.coeffs[0] if self.coeffs else 0)
         return hash(self.coeffs)
 
     def __repr__(self):
@@ -205,6 +208,8 @@ class Series:
     def __mul__(self, o):
         if is_rational(o):
             return Series([c * o for c in self.coeffs])
+        if not isinstance(o, Series):
+            raise StrictTypeError(f"cannot multiply a Series by {type(o).__name__}")
         n = min(self.terms, o.terms)
         out = [Fraction(0)] * n
         for i, a in enumerate(self.coeffs[:n]):

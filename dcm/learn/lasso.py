@@ -104,8 +104,8 @@ def lasso(g, h, lam, lam2=0, free=(), budget=None):
     not finish within the budget and the problem is too large to enumerate.
     """
     budget = budget_or_default(budget)
-    g0, h0, lam0 = g, h, lam
-    g, h, lam = _prepare(g, h, lam, lam2)
+    g0, h0, lam0 = [list(row) for row in g], list(h), lam   # read the inputs once
+    g, h, lam = _prepare(g0, h0, lam, lam2)
     n = len(h)
     free = set(free)
     try:
@@ -115,11 +115,15 @@ def lasso(g, h, lam, lam2=0, free=(), budget=None):
             # fallback, under the same budget.
             if n - len(free) > 12:
                 return ResourceLimit("active-set search did not reach a verified optimum")
-            return lasso_enumerate(g0, h0, lam0, lam2, free, budget)
+            out = lasso_enumerate(g0, h0, lam0, lam2, free, budget)
+        else:
+            out = LassoSolution(tuple(beta), tuple(j for j in range(n) if beta[j] != 0),
+                                objective(g, h, lam, beta, 0, free), "active-set")
+        for v in out.beta + (out.objective,):
+            budget.check(v)
     except BudgetExceeded as exc:
         return ResourceLimit(str(exc))
-    return LassoSolution(tuple(beta), tuple(j for j in range(n) if beta[j] != 0),
-                         objective(g, h, lam, beta, 0, free), "active-set")
+    return out
 
 
 def _active_set(g, h, lam, n, free, budget):

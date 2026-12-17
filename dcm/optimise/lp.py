@@ -69,6 +69,8 @@ class _Dictionary:
         self.basic[row], self.nonbasic[col] = self.nonbasic[col], self.basic[row]
         if budget is not None and budget.bits is not None:
             budget.check(self.obj_const)
+            for v in self.obj:
+                budget.check(v)
             for v in self.rhs:
                 budget.check(v)
             for r in self.coef:
@@ -153,7 +155,7 @@ def _two_phase(c, a, b, n, m, budget):
             row = d.basic.index(0)
             col = next((j for j, x in enumerate(d.coef[row]) if x != 0), None)
             if col is not None:
-                d.pivot(row, col)
+                d.pivot(row, col, budget)
         if 0 in d.basic:
             # x0 is basic at zero in a row with no other variable: drop the row.
             row = d.basic.index(0)
@@ -177,6 +179,8 @@ def _two_phase(c, a, b, n, m, budget):
                 const += cj * d.rhs[i]
                 obj = [x + cj * y for x, y in zip(obj, d.coef[i])]
         d.obj, d.obj_const = obj, const
+        for v in obj + [const]:
+            budget.check(v)
     else:
         d = _Dictionary([slack(i) for i in range(m)], list(range(1, n + 1)), list(b),
                         [[-x for x in row] for row in a], list(c), Fraction(0))

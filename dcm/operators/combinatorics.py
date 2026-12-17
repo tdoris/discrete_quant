@@ -35,24 +35,32 @@ def multinomial(counts):
     return out
 
 
-@lru_cache(maxsize=None)
 def stirling2(n, k):
     """Partitions of an n-set into k non-empty blocks."""
-    if n == k:
-        return 1
-    if k <= 0 or k > n:
-        return 0
-    return k * stirling2(n - 1, k) + stirling2(n - 1, k - 1)
+    return _stirling2(require_int(n, "n"), require_int(k, "k"))
 
 
 @lru_cache(maxsize=None)
-def stirling1(n, k):
-    """Unsigned Stirling numbers of the first kind: permutations of n with k cycles."""
+def _stirling2(n, k):
     if n == k:
         return 1
     if k <= 0 or k > n:
         return 0
-    return (n - 1) * stirling1(n - 1, k) + stirling1(n - 1, k - 1)
+    return k * _stirling2(n - 1, k) + _stirling2(n - 1, k - 1)
+
+
+def stirling1(n, k):
+    """Unsigned Stirling numbers of the first kind: permutations of n with k cycles."""
+    return _stirling1(require_int(n, "n"), require_int(k, "k"))
+
+
+@lru_cache(maxsize=None)
+def _stirling1(n, k):
+    if n == k:
+        return 1
+    if k <= 0 or k > n:
+        return 0
+    return (n - 1) * _stirling1(n - 1, k) + _stirling1(n - 1, k - 1)
 
 
 def bell(n):
@@ -161,9 +169,15 @@ def series_mul(a, b, terms):
 
 def series_inverse(a, terms):
     """Reciprocal of a power series with a non-zero constant term."""
+    a = [Q(x) for x in a]
+    require_int(terms, "terms")
+    if terms < 0:
+        raise DomainError("the number of terms must be non-negative")
     if not a or a[0] == 0:
         raise DomainError("series has no reciprocal: constant term is zero")
-    a0 = Q(a[0])
+    if terms == 0:
+        return []
+    a0 = a[0]
     out = [1 / a0]
     for n in range(1, terms):
         acc = sum((Q(a[k]) * out[n - k] for k in range(1, min(n, len(a) - 1) + 1)), Fraction(0))

@@ -106,7 +106,8 @@ class ModularTest(unittest.TestCase):
     def test_mod_type(self):
         a, b = Mod(5, 7), Mod(3, 7)
         self.assertEqual(a + b, Mod(1, 7))
-        self.assertEqual(a * b, 1)
+        self.assertEqual(a * b, Mod(1, 7))
+        self.assertNotEqual(a * b, 1)   # an int is not a residue
         self.assertEqual(a / b, Mod(4, 7))
         self.assertEqual(a ** -1, Mod(3, 7))
         with self.assertRaises(DomainError):

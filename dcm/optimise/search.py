@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import ceil, floor
 
-from ..core import BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit, budget_or_default, require_int
+from ..core import Budget, BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit, budget_or_default, require_int
 from .lp import LpInfeasible, LpOptimal, LpUnbounded, solve_lp
 
 
@@ -64,7 +64,9 @@ def integer_program(c, a, b, budget=None):
                 continue
             rows = base_a + [list(r) for r, _ in extra]
             rhs = base_b + [v for _, v in extra]
-            res = solve_lp(c, rows, rhs)
+            res = solve_lp(c, rows, rhs, Budget(bits=budget.bits))
+            if isinstance(res, ResourceLimit):
+                return res      # a relaxation needed numbers beyond the bit limit
             if isinstance(res, LpInfeasible):
                 continue
             if isinstance(res, LpUnbounded):

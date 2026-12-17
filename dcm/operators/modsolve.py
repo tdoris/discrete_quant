@@ -14,7 +14,7 @@ the prime modulo which A was inverted.
 
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError, ResourceLimit, budget_or_default, require_int
+from ..core import BudgetExceeded, DimensionError, DomainError, ResourceLimit, budget_or_default, require_int
 from ..scalar.modular import next_prime, rational_reconstruct
 from .linalg import Unique, bareiss, shape
 
@@ -91,8 +91,10 @@ def solve_multimodular(a, h, budget=None, start=(1 << 31)):
     while True:
         p = next_prime(p)
         tried += 1
-        if budget.steps is not None and tried > budget.steps:
-            return ResourceLimit("prime budget exhausted")
+        try:
+            budget.spend()
+        except BudgetExceeded as exc:
+            return ResourceLimit(str(exc))
         inv = inverse_mod(a, p)
         if inv is None:
             # Singular modulo p is not singular: p may divide the determinant.
@@ -132,8 +134,10 @@ def solve_dixon(a, h, p=None, budget=None):
     residues, modulus, r, step = [0] * n, 1, list(h), 0
     while True:
         step += 1
-        if budget.steps is not None and step > budget.steps:
-            return ResourceLimit("lifting budget exhausted")
+        try:
+            budget.spend()
+        except BudgetExceeded as exc:
+            return ResourceLimit(str(exc))
         digit = [sum(c * b for c, b in zip(row, r)) % p for row in inv]
         residues = [x + modulus * d for x, d in zip(residues, digit)]
         modulus *= p

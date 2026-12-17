@@ -53,22 +53,24 @@ def orbit(step, start, budget=None):
 def cycle_brent(step, start, budget=None):
     """(transient length, period) by Brent's algorithm, in constant memory."""
     budget = budget_or_default(budget)
+    def advance(x):     # every transition is charged
+        budget.spend()
+        return step(x)
+
     try:
         power = lam = 1
-        tortoise, hare = start, step(start)
+        tortoise, hare = start, advance(start)
         while tortoise != hare:
-            budget.spend()
             if power == lam:
                 tortoise, power, lam = hare, power * 2, 0
-            hare = step(hare)
+            hare = advance(hare)
             lam += 1
         tortoise = hare = start
         for _ in range(lam):
-            hare = step(hare)
+            hare = advance(hare)
         mu = 0
         while tortoise != hare:
-            budget.spend()
-            tortoise, hare = step(tortoise), step(hare)
+            tortoise, hare = advance(tortoise), advance(hare)
             mu += 1
     except BudgetExceeded as exc:
         return ResourceLimit(str(exc))

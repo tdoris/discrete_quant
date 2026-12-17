@@ -27,6 +27,8 @@ def sqrt_floor(x, bits):
     """Largest multiple of 2**-bits whose square is <= x (x >= 0)."""
     if x < 0:
         raise DomainError("square root of a negative number")
+    if not isinstance(bits, int) or isinstance(bits, bool) or bits < 0:
+        raise DomainError("precision must be a non-negative int")
     scale = 1 << (2 * bits)
     return Fraction(isqrt((x.numerator * scale) // x.denominator), 1 << bits)
 

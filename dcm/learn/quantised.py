@@ -81,7 +81,12 @@ def coordinate_search(g, h, yy, step, bound, start=None, max_sweeps=10000):
 
 def exhaustive(g, h, yy, step, bound, limit=200000):
     g, h, yy, step = linalg.matrix(g), linalg.vector(h), Q(yy), Q(step)
+    require_int(bound, "bound")
     n = len(h)
+    if linalg.shape(g) != (n, n):
+        raise DimensionError("G must be square and match h")
+    if step <= 0 or bound < 0:
+        raise DomainError("step must be positive and bound non-negative")
     if (2 * bound + 1) ** n > limit:
         raise DomainError("lattice too large to enumerate")
     best, ties = None, []
@@ -114,6 +119,9 @@ def select_resolution(g, h, yy, n, options, budget=None):
     Returns (index, fits, totals). Raises Unresolved if two totals cannot be
     separated within the budget.
     """
+    options = list(options)
+    if not options:
+        raise DomainError("no lattice to choose from")
     fits, totals = [], []
     for step, bound in options:
         fit = coordinate_search(g, h, yy, step, bound)

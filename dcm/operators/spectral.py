@@ -14,7 +14,7 @@ reference implementation does not provide.
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..core import DimensionError, DomainError
+from ..core import DimensionError, DomainError, Q
 from ..scalar import qpoly
 from ..scalar.algebraic import Algebraic
 from . import linalg
@@ -67,7 +67,7 @@ class _Key:
 def eigenvectors(a, eigenvalue):
     """A basis of the eigenspace of a rational eigenvalue (possibly empty)."""
     a = linalg.matrix(a)
-    lam = Fraction(eigenvalue)
+    lam = Q(eigenvalue)
     shifted = [[x - (lam if i == j else 0) for j, x in enumerate(row)] for i, row in enumerate(a)]
     return linalg.nullspace(shifted)
 

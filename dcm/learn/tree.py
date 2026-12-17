@@ -77,7 +77,8 @@ def best_split(rows, labels, features):
             if rows[order[pos + 1]][j] == rows[i][j]:
                 continue
             score = gini_weighted(left) + gini_weighted(right)
-            if best is None or score < best[0]:
+            # ties go to the lowest feature index, then the lowest threshold
+            if best is None or score < best[0] or (score == best[0] and j < best[1]):
                 best = (score, j, rows[i][j])
     return best
 
