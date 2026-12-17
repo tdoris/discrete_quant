@@ -18,7 +18,10 @@ paid is recovered by multiplying by every split factor after the ex-date.
 """
 
 import csv
+import hashlib
+import subprocess
 from collections import defaultdict
+from math import isfinite
 from typing import NamedTuple
 
 from .rational import Rational
@@ -64,12 +67,33 @@ def load_unadjusted(path):
     return result
 
 
+class AdjustedQuote(NamedTuple):
+    value: Rational       # the adjusted close exactly as reported
+    half_unit: Rational   # half a unit of its last reported decimal
+
+
 def load_adjusted(path):
-    """ticker -> {date: float adjusted close}. Validation only; never enters
-    the exact pipeline."""
+    """ticker -> {date: AdjustedQuote}.
+
+    Used only to validate; never enters the return calculation. Bloomberg
+    reports adjusted closes to between two and four decimals. Each CSV value
+    is a binary float written to 17 significant digits; its shortest decimal
+    form is the number Bloomberg reported, and is read exactly. A trailing
+    zero is indistinguishable from lower precision, which only ever makes the
+    rounding allowance wider.
+    """
     out = defaultdict(dict)
     for row in _read(path):
-        out[row["ticker"]][row["date"]] = float(row["close"])
+        x = float(row["close"])
+        where = f"{row['ticker']} {row['date']}"
+        if not isfinite(x) or x <= 0:
+            raise ValueError(f"adjusted close for {where} is not a positive number: {row['close']}")
+        text = repr(x)
+        if "e" in text or "E" in text:
+            raise ValueError(f"adjusted close for {where} is out of range: {row['close']}")
+        decimals = len(text.split(".")[1]) if not text.endswith(".0") else 0
+        out[row["ticker"]][row["date"]] = AdjustedQuote(
+            Rational.from_decimal_str(text), Rational(1, 2 * 10**decimals))
     return out
 
 
@@ -110,12 +134,21 @@ def build_series(ticker, dates, units, actions):
     for ex_date in list(splits) + list(dividends):
         if ex_date not in known:
             unhandled.append((ex_date, "ex-date is not a trading day in the series"))
+    for ex_date in set(splits) & set(dividends):
+        # whether the dividend is quoted per pre- or post-split share on a
+        # shared ex-date is not established; do not guess
+        unhandled.append((ex_date, "split and cash dividend on the same ex-date"))
     gross, split, dividend = [], [], []
     for i in range(1, len(dates)):
         prev = QUANTUM * units[i - 1]
         cur = QUANTUM * units[i]
         s = splits.get(dates[i], Rational(1))
         d = dividends.get(dates[i], Rational(0))
+        if prev - d <= 0:
+            raise ValueError(
+                f"{ticker} {dates[i]}: dividend {d} is not below the prior close {prev}; "
+                "the multiplicative adjustment is undefined"
+            )
         gross.append(s * cur / (prev - d))
         split.append(s)
         dividend.append(d)
@@ -123,25 +156,47 @@ def build_series(ticker, dates, units, actions):
     return Series(ticker, dates, units, gross, split, dividend, action_dates, sorted(unhandled))
 
 
-def validate(series, adjusted, adj_resolution=0.0005):
-    """Days on which the exact return disagrees with Bloomberg's adjusted
-    series by more than that series' own rounding allows.
+FACTOR_ALLOWANCE = Rational(1, 2 * 10**6)
 
-    Bloomberg's adjusted closes carry three decimals, so each is within
-    ``adj_resolution`` of its true value; the tolerance on the ratio follows.
-    Returns a list of (date, exact_return_as_float, bloomberg_ratio).
+
+def validate(series, adjusted, factor_allowance=FACTOR_ALLOWANCE):
+    """Days on which the exact return cannot be reconciled with Bloomberg's
+    adjusted closes. The comparison is exact (Rationals throughout).
+
+    Each adjusted close a is taken to be correctly rounded at its own reported
+    precision, so its unrounded value is within half a unit h of it and the
+    adjusted gross return must satisfy
+
+        (a1 - h1) / (a0 + h0)  <=  G  <=  (a1 + h1) / (a0 - h0).
+
+    On the 2022-2026 sample every return on a day without a corporate action
+    satisfies this. On 33 of 688 split/dividend dates G lies outside it, by at
+    most 4.4e-7 relative: Bloomberg applies an adjustment factor that is
+    itself rounded, at about the sixth decimal. So on action dates only, the
+    interval is widened by the relative ``factor_allowance`` (default half a
+    unit of the sixth decimal). Pass 0 to count those days. The smallest
+    dividend in the sample moves the return by about 90 times this.
+
+    Returns a list of (date, G, (low, high)); the bounds are None where an
+    adjusted close is missing.
     """
+    slack = Rational._coerce(factor_allowance)
+    if slack is None or slack < 0:
+        raise ValueError("factor_allowance must be a non-negative Rational")
+    actions = set(series.action_dates)
     bad = []
     for i, g in enumerate(series.gross, start=1):
-        a0 = adjusted.get(series.dates[i - 1])
-        a1 = adjusted.get(series.dates[i])
-        if a0 is None or a1 is None:
-            bad.append((series.dates[i], g.to_float(), None))
+        q0 = adjusted.get(series.dates[i - 1])
+        q1 = adjusted.get(series.dates[i])
+        if q0 is None or q1 is None or q0.value <= q0.half_unit:
+            bad.append((series.dates[i], g, None))
             continue
-        ratio = a1 / a0
-        tol = adj_resolution * (1.0 + ratio) / a0 * 1.5 + 1e-9
-        if abs(g.to_float() - ratio) > tol:
-            bad.append((series.dates[i], g.to_float(), ratio))
+        low = (q1.value - q1.half_unit) / (q0.value + q0.half_unit)
+        high = (q1.value + q1.half_unit) / (q0.value - q0.half_unit)
+        if series.dates[i] in actions:
+            low, high = low * (1 - slack), high * (1 + slack)
+        if not (low <= g <= high):
+            bad.append((series.dates[i], g, (low, high)))
     return bad
 
 
@@ -159,3 +214,71 @@ def load_universe(data_dir):
         if bad or s.unhandled:
             failures[ticker] = (bad, s.unhandled)
     return universe, failures
+
+
+def aligned_universe(data_dir):
+    """Validated instruments on one common calendar.
+
+    Returns (series by ticker, shared date list, failures). Instruments that
+    fail validation are left out and reported; if the remaining instruments do
+    not share exactly the same dates, raises, because every statistic here
+    pairs observations by position.
+    """
+    universe, failures = load_universe(data_dir)
+    series = {t: s for t, s in universe.items() if t not in failures}
+    if not series:
+        raise ValueError("no instrument passed validation")
+    dates = next(iter(series.values())).dates
+    misaligned = sorted(t for t, s in series.items() if s.dates != dates)
+    if misaligned:
+        raise ValueError(f"instruments are not on a common calendar: {misaligned[:10]}")
+    return series, dates, failures
+
+
+def factor_rounding_days(data_dir):
+    """Count of returns that reconcile with Bloomberg only after allowing for
+    its rounded adjustment factor (see ``validate``)."""
+    universe, _ = load_universe(data_dir)
+    adjusted = load_adjusted(f"{data_dir}/adjusted.csv")
+    return sum(len(validate(s, adjusted.get(t, {}), Rational(0))) for t, s in universe.items())
+
+
+def unconfirmed_actions(data_dir):
+    """Corporate actions that validation cannot independently confirm.
+
+    For each split/dividend date, the action is removed and the series
+    revalidated; if that still passes, the adjusted quotes around the date are
+    too coarse to tell (typically a quote reported as a whole number). Returns
+    (number of actions, list of (ticker, date) not confirmed).
+    """
+    unadjusted = load_unadjusted(f"{data_dir}/unadjusted.csv")
+    adjusted = load_adjusted(f"{data_dir}/adjusted.csv")
+    actions = load_actions(f"{data_dir}/actions.csv")
+    total, weak = 0, []
+    for ticker in sorted(unadjusted):
+        dates, units = unadjusted[ticker]
+        mine = actions.get(ticker, [])
+        for ex_date in build_series(ticker, dates, units, mine).action_dates:
+            total += 1
+            without = build_series(ticker, dates, units, [a for a in mine if a[0] != ex_date])
+            flagged = {d for d, _, _ in validate(without, adjusted.get(ticker, {}))}
+            if ex_date not in flagged:
+                weak.append((ticker, ex_date))
+    return total, weak
+
+
+def manifest(data_dir):
+    """What a run was computed from: input file hashes and the code commit."""
+    lines = []
+    for name in ("unadjusted.csv", "adjusted.csv", "actions.csv"):
+        with open(f"{data_dir}/{name}", "rb") as fh:
+            lines.append(f"{name} sha256 {hashlib.sha256(fh.read()).hexdigest()[:16]}")
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "discrete"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+        lines.append(f"code {commit}{' (uncommitted changes)' if dirty else ''}")
+    except (OSError, subprocess.CalledProcessError):
+        lines.append("code commit unknown")
+    return "; ".join(lines)

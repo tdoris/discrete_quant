@@ -5,7 +5,10 @@ import unittest
 
 from discrete import Moments, Rational, StrictTypeError, common_denominator
 from discrete.moments import RationalMoments
-from discrete.realdata import build_series, load_universe, validate
+from discrete.realdata import (
+    AdjustedQuote, aligned_universe, build_series, load_adjusted, load_universe,
+    unconfirmed_actions, validate,
+)
 
 R = Rational
 
@@ -93,39 +96,139 @@ class AdjustedReturnTests(unittest.TestCase):
         self.assertEqual(s.unhandled, [("2024-01-02", "Spinoff")])
         self.assertEqual(s.action_dates, [])
 
+    def test_ex_date_inside_the_window_but_not_a_trading_day(self):
+        dates = ["2024-01-01", "2024-01-03"]
+        s = build_series("T", dates, [1000000, 1010000], [("2024-01-02", "Regular Cash", R(1))])
+        self.assertEqual(s.unhandled, [("2024-01-02", "ex-date is not a trading day in the series")])
+
+    def test_split_and_dividend_on_one_ex_date_is_flagged(self):
+        actions = [("2024-01-02", "Stock Split", R(2)), ("2024-01-02", "Regular Cash", R(1))]
+        s = series([100.0, 50.0], actions)
+        self.assertEqual(s.unhandled,
+                         [("2024-01-02", "split and cash dividend on the same ex-date")])
+
+    def test_later_split_outside_the_price_window_still_restates(self):
+        # reported 0.05; a 10-for-1 after the window means 0.50 was paid
+        actions = [("2024-01-02", "Regular Cash", R(1, 20)), ("2025-06-01", "Stock Split", R(10))]
+        s = series([100.0, 99.5], actions)
+        self.assertEqual(s.gross, [R(1)])
+
+    def test_dividend_must_be_below_the_prior_close(self):
+        for amount in (R(100), R(150)):
+            with self.assertRaises(ValueError):
+                series([100.0, 1.0], [("2024-01-02", "Regular Cash", amount)])
+
+
+def quotes(dates, values, decimals=3):
+    half = R(1, 2 * 10**decimals)
+    return {d: AdjustedQuote(R.from_decimal_str(v), half) for d, v in zip(dates, values)}
+
 
 class ValidationAndLoadingTests(unittest.TestCase):
+    DATES = ["2024-01-01", "2024-01-02", "2024-01-03"]
+
     def test_validate_flags_a_missing_action(self):
-        dates = ["2024-01-01", "2024-01-02", "2024-01-03"]
-        adjusted = dict(zip(dates, [99.0, 99.5, 100.495]))  # prior close scaled by 1 - 1/100
+        adjusted = quotes(self.DATES, ["99.000", "99.500", "100.495"])  # prior close * (1 - 1/100)
         ok = series([100.0, 99.5, 100.495], [("2024-01-02", "Regular Cash", R(1))])
         self.assertEqual(validate(ok, adjusted), [])
         missed = series([100.0, 99.5, 100.495], [])
-        bad = validate(missed, adjusted)
-        self.assertEqual([d for d, _, _ in bad], ["2024-01-02"])
+        self.assertEqual([d for d, _, _ in validate(missed, adjusted)], ["2024-01-02"])
         self.assertEqual(len(validate(ok, {})), 2)  # no adjusted data at all
+
+    def test_rounding_interval_endpoints_are_exact(self):
+        dates = self.DATES[:2]
+        adjusted = quotes(dates, ["100.000", "100.000"])
+        top = R(1000005, 999995)        # (100 + 0.0005) / (100 - 0.0005)
+        bottom = R(999995, 1000005)
+
+        def check(gross):
+            s = build_series("T", dates, [1000000, 1000000], [])._replace(gross=[gross])
+            return validate(s, adjusted)
+
+        self.assertEqual(check(top), [])
+        self.assertEqual(check(bottom), [])
+        self.assertEqual(len(check(top + R(1, 10**15))), 1)
+        self.assertEqual(len(check(bottom - R(1, 10**15))), 1)
+        # the case from review: 1.000012 against two quotes of 100.000 must fail
+        s = build_series("T", dates, [1000000, 1000012], [])
+        self.assertEqual(len(validate(s, adjusted)), 1)
+
+    def test_factor_allowance_applies_only_on_action_dates(self):
+        dates = self.DATES[:2]
+        adjusted = quotes(dates, ["100.0000", "100.0000"], decimals=4)
+        top = R(10000005, 9999995)
+        just_over = top * (1 + R(1, 4 * 10**6))    # inside the default factor allowance
+        plain = build_series("T", dates, [1000000, 1000000], [])._replace(gross=[just_over])
+        self.assertEqual(len(validate(plain, adjusted)), 1)
+        action = plain._replace(action_dates=[dates[1]])
+        self.assertEqual(validate(action, adjusted), [])
+        self.assertEqual(len(validate(action, adjusted, R(0))), 1)
+        way_over = action._replace(gross=[top * (1 + R(1, 10**6))])
+        self.assertEqual(len(validate(way_over, adjusted)), 1)
+        with self.assertRaises(ValueError):
+            validate(action, adjusted, R(-1))
+
+    def _write(self, d, name, text):
+        with open(os.path.join(d, name), "w") as fh:
+            fh.write(text)
+
+    def test_adjusted_quotes_keep_their_own_precision_and_must_be_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "adjusted.csv")
+            self._write(d, "adjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,53.702300000000001\nA,2024-01-02,360.048\nA,2024-01-03,27\n")
+            q = load_adjusted(path)["A"]
+            self.assertEqual(q["2024-01-01"], (R(537023, 10000), R(1, 20000)))
+            self.assertEqual(q["2024-01-02"], (R(360048, 1000), R(1, 2000)))
+            self.assertEqual(q["2024-01-03"], (R(27), R(1, 2)))
+            for bad in ("nan", "inf", "0", "-5.25"):
+                self._write(d, "adjusted.csv", f"ticker,date,close\nA,2024-01-01,{bad}\n")
+                with self.assertRaises(ValueError):
+                    load_adjusted(path)
 
     def test_load_universe_from_csv(self):
         with tempfile.TemporaryDirectory() as d:
-            def write(name, text):
-                with open(os.path.join(d, name), "w") as fh:
-                    fh.write(text)
-            write("unadjusted.csv", "ticker,date,close\n"
-                  "B,2024-01-02,50.0000\nA,2024-01-02,99.5000\nA,2024-01-01,100.0000\n"
-                  "B,2024-01-01,50.0000\n")
-            write("adjusted.csv", "ticker,date,close\n"
-                  "A,2024-01-01,99.5\nA,2024-01-02,99.5\nB,2024-01-01,50\nB,2024-01-02,51\n")
-            write("actions.csv", '"ticker","ex_date","type","amount"\n'
-                  '"A","2024-01-02","Regular Cash","0.5"\n'
-                  '"A","2024-01-02","Discontinued","-0.00000000000002"\n')
+            self._write(d, "unadjusted.csv", "ticker,date,close\n"
+                        "B,2024-01-02,50.0000\nA,2024-01-02,99.5000\nA,2024-01-01,100.0000\n"
+                        "B,2024-01-01,50.0000\n")
+            self._write(d, "adjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,99.5\nA,2024-01-02,99.5\nB,2024-01-01,50.25\nB,2024-01-02,51.25\n")
+            self._write(d, "actions.csv", '"ticker","ex_date","type","amount"\n'
+                        '"A","2024-01-02","Regular Cash","0.5"\n'
+                        '"A","2024-01-02","Discontinued","-0.00000000000002"\n')
             universe, failures = load_universe(d)
             self.assertEqual(sorted(universe), ["A", "B"])
             self.assertEqual(universe["A"].dates, ["2024-01-01", "2024-01-02"])
             self.assertEqual(universe["A"].gross, [R(1)])
             self.assertEqual(sorted(failures), ["B"])  # adjusted series disagrees
-            write("unadjusted.csv", "ticker,date,close\nA,2024-01-01,100.00005\n")
+            self.assertEqual(unconfirmed_actions(d), (1, []))
+            # a whole-number quote is too coarse to confirm a small dividend
+            self._write(d, "adjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,100\nA,2024-01-02,100\nB,2024-01-01,50.25\nB,2024-01-02,51.25\n")
+            self.assertEqual(unconfirmed_actions(d), (1, [("A", "2024-01-02")]))
+            self._write(d, "adjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,99.5\nA,2024-01-02,99.5\nB,2024-01-01,50.25\nB,2024-01-02,51.25\n")
+            series_, dates, failed = aligned_universe(d)
+            self.assertEqual((sorted(series_), dates, sorted(failed)),
+                             (["A"], ["2024-01-01", "2024-01-02"], ["B"]))
+            self._write(d, "unadjusted.csv", "ticker,date,close\nA,2024-01-01,100.00005\n")
             with self.assertRaises(ValueError):
                 load_universe(d)
+
+    def test_instruments_on_different_calendars_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "unadjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,100.0000\nA,2024-01-02,101.0000\nA,2024-01-03,99.0000\n"
+                        "B,2024-01-01,100.0000\nB,2024-01-03,99.0000\nB,2024-01-04,101.0000\n")
+            self._write(d, "adjusted.csv", "ticker,date,close\n"
+                        "A,2024-01-01,100\nA,2024-01-02,101\nA,2024-01-03,99\n"
+                        "B,2024-01-01,100\nB,2024-01-03,99\nB,2024-01-04,101\n")
+            self._write(d, "actions.csv", '"ticker","ex_date","type","amount"\n')
+            universe, failures = load_universe(d)
+            self.assertEqual(failures, {})          # each validates on its own
+            self.assertEqual(len(universe["A"].gross), len(universe["B"].gross))
+            with self.assertRaises(ValueError):
+                aligned_universe(d)
 
 
 if __name__ == "__main__":

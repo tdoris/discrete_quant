@@ -143,10 +143,25 @@ class ReturnsStudyTests(unittest.TestCase):
         self.assertTrue(q4.corr_abs_err > q6.corr_abs_err > q8.corr_abs_err > 0)
         self.assertTrue(q4.vol_rel_err > q6.vol_rel_err > q8.vol_rel_err > 0)
         for name in baselines.STABLE:
-            f = r[f"float64 {name}"]
-            self.assertLess(f.corr_abs_err, 1e-12)
-            self.assertLess(f.vol_rel_err, 1e-12)
-            self.assertLess(f.corr_abs_err, q8.corr_abs_err)
+            for form in ("b/a-1", "(b-a)/a"):
+                f = r[f"float64 {name} {form}"]
+                self.assertLess(f.corr_abs_err, 1e-12)
+                self.assertLess(f.vol_rel_err, 1e-12)
+                self.assertLess(f.corr_abs_err, q8.corr_abs_err)
+
+    def test_subtracting_first_is_the_fair_float_return(self):
+        # every input is exact in float64; only the order of operations differs
+        px = [10**15 + d for d in (0, 1, 3, 2, 7)]
+        py = [10**15 + d for d in (0, 2, 1, 5, 4)]
+        r = parity.returns_study(px, py, scales=())
+        self.assertGreater(r["float64 two_pass b/a-1"].vol_rel_err, 1e-3)
+        self.assertLess(r["float64 two_pass (b-a)/a"].vol_rel_err, 1e-12)
+
+    def test_quantisation_that_destroys_variance_is_reported_not_raised(self):
+        r = parity.returns_study([1000000, 1000001, 1000003], [1000000, 1000002, 1000001])
+        self.assertIsNone(r["quantised S=1e4"])
+        self.assertIsNotNone(r["quantised S=1e8"])
+        self.assertLess(r["float64 two_pass (b-a)/a"].corr_abs_err, 1e-9)
 
 
 if __name__ == "__main__":

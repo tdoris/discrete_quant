@@ -113,36 +113,48 @@ class ReturnsParity(NamedTuple):
 
 def returns_study(px, py, scales=(10**4, 10**6, 10**8)):
     """Float64 returns and quantised integer returns against exact rational
-    returns, from integer price series ``px``, ``py`` (quantum units)."""
+    returns, from integer price series ``px``, ``py`` (quantum units).
+
+    Float returns are formed two ways, because the choice matters: ``b/a - 1``
+    cancels after rounding the ratio, ``(b - a)/a`` subtracts first, which is
+    exact for integer prices below 2**53. A variant whose correlation is
+    undefined (quantisation can round every return to the same value) is
+    reported as ``None``.
+    """
     rx = [Rational(b - a, a) for a, b in zip(px, px[1:])]
     ry = [Rational(b - a, a) for a, b in zip(py, py[1:])]
     truth = RationalMoments.from_pairs(rx, ry)
     vol_x, vol_y, rho = truth.volatility_x(), truth.volatility_y(), truth.correlation()
 
-    def row(sd_x, sd_y, corr):
-        return ReturnsParity(
-            max(_radical_rel_err(sd_x, vol_x), _radical_rel_err(sd_y, vol_y)),
-            _radical_err(corr, rho),
-        )
-
     out = {}
-    fx = [b / a - 1.0 for a, b in zip(px, px[1:])]
-    fy = [b / a - 1.0 for a, b in zip(py, py[1:])]
-    for name in baselines.STABLE:
-        f = baselines.ALGORITHMS[name](fx, fy)
-        out[f"float64 {name}"] = row(f.var_x ** 0.5, f.var_y ** 0.5, f.corr)
+    forms = {
+        "b/a-1": lambda p: [b / a - 1.0 for a, b in zip(p, p[1:])],
+        "(b-a)/a": lambda p: [(float(b) - float(a)) / float(a) for a, b in zip(p, p[1:])],
+    }
+    for form, make in forms.items():
+        fx, fy = make(px), make(py)
+        for name in baselines.STABLE:
+            f = baselines.ALGORITHMS[name](fx, fy)
+            out[f"float64 {name} {form}"] = ReturnsParity(
+                max(_radical_rel_err(f.var_x ** 0.5, vol_x), _radical_rel_err(f.var_y ** 0.5, vol_y)),
+                _radical_err(f.corr, rho),
+            )
+    tlo_x, _ = vol_x.bracket(BRACKET)
+    tlo_y, _ = vol_y.bracket(BRACKET)
+    trho, _ = rho.bracket(BRACKET)
     for s in scales:
+        label = f"quantised S=1e{len(str(s)) - 1}"
         m = Moments.from_pairs([quantise_return(r, s).value for r in rx],
                                [quantise_return(r, s).value for r in ry])
-        # quantised result is itself exact; its distance from truth is pure
+        if not m.correlation_defined:
+            out[label] = None
+            continue
+        # the quantised result is itself exact; its distance from truth is pure
         # quantisation error, measured through certified brackets
         qlo_x, _ = m.volatility_x(s).bracket(BRACKET)
         qlo_y, _ = m.volatility_y(s).bracket(BRACKET)
         qrho, _ = m.correlation().bracket(BRACKET)
-        tlo_x, _ = vol_x.bracket(BRACKET)
-        tlo_y, _ = vol_y.bracket(BRACKET)
-        trho, _ = rho.bracket(BRACKET)
-        out[f"quantised S=1e{len(str(s)) - 1}"] = ReturnsParity(
+        out[label] = ReturnsParity(
             max(abs(qlo_x - tlo_x) / tlo_x, abs(qlo_y - tlo_y) / tlo_y).to_float(),
             abs(qrho - trho).to_float(),
         )
@@ -275,7 +287,8 @@ def reordering_study(xs, ys, rng, runs=50, thresholds=THRESHOLDS):
             a, b = bounds[i]
             merged.merge(Moments.from_pairs(xs[a:b], ys[a:b]))
         shuffled = Moments.from_pairs(px, py)
-        exact.add((merged._key(), shuffled._key()))
+        exact.add(merged._key())
+        exact.add(shuffled._key())
     out = {}
     for name in corr:
         cs, vs = corr[name], var[name]
@@ -288,7 +301,14 @@ def reordering_study(xs, ys, rng, runs=50, thresholds=THRESHOLDS):
             var_rel_spread=(max(vs) - min(vs)) / min(vs) if finite else float("inf"),
             decision_flips=flips,
         )
-    out["exact Moments"] = OrderSensitivity(len(exact), runs, 0.0, 0.0, 0)
+    # every reordered and repartitioned state is compared with the reference
+    # computed once in natural order; the spreads below are zero only if all
+    # of them are identical to it
+    exact.add(Moments.from_pairs(xs, ys)._key())
+    if len(exact) == 1:
+        out["exact Moments"] = OrderSensitivity(1, runs, 0.0, 0.0, 0)
+    else:  # would be a defect in the exact core
+        out["exact Moments"] = OrderSensitivity(len(exact), runs, float("nan"), float("nan"), -1)
     return out
 
 
@@ -324,14 +344,17 @@ def run_scenarios(trials=200, seed=20261217):
 
 def run_returns_study(trials=50, seed=20261218):
     rng = random.Random(seed)
-    worst = {}
+    worst, undefined = {}, {}
     for _ in range(trials):
         px, py = synthetic_price_pair(rng)
         for name, p in returns_study(px, py).items():
+            if p is None:
+                undefined[name] = undefined.get(name, 0) + 1
+                continue
             w = worst.get(name, ReturnsParity(0.0, 0.0))
             worst[name] = ReturnsParity(max(w.vol_rel_err, p.vol_rel_err),
                                         max(w.corr_abs_err, p.corr_abs_err))
-    return worst
+    return worst, undefined
 
 
 def run_timing(n=100_000, seed=7):
@@ -366,9 +389,12 @@ def main():
                   f"{_fmt(p.corr_abs_err):>9}  {p.disagreements} / {p.decisions}")
             label = ""
     print("\n2. From integer prices: worst error vs exact rational returns, 50 pairs x 252 days")
-    print(f"   {'variant':<22}{'vol rel':>9}{'corr abs':>9}")
-    for name, p in run_returns_study().items():
-        print(f"   {name:<22}{_fmt(p.vol_rel_err):>9}{_fmt(p.corr_abs_err):>9}")
+    print(f"   {'variant':<28}{'vol rel':>9}{'corr abs':>9}")
+    worst, undefined = run_returns_study()
+    for name, p in worst.items():
+        print(f"   {name:<28}{_fmt(p.vol_rel_err):>9}{_fmt(p.corr_abs_err):>9}")
+    for name, count in undefined.items():
+        print(f"   {name}: correlation undefined after quantisation in {count} pairs")
     print("\n3. Order dependence: one fixed data set, 50 reorderings / repartitionings")
     print(f"   {'scenario':<22}{'computation':<22}{'distinct':>9}{'corr spread':>12}"
           f"{'var spread':>11}  decision flips")

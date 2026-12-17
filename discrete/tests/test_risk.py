@@ -16,6 +16,13 @@ def rand_rows(rng, n, m, bound=10**6):
     return [[rng.randint(-bound, bound) for _ in range(m)] for _ in range(n)]
 
 
+def frac_det(a):
+    if not a:
+        return Fraction(1)
+    return sum((-1) ** j * a[0][j] * frac_det([r[:j] + r[j + 1:] for r in a[1:]])
+               for j in range(len(a)))
+
+
 def frac_cov(rows):
     n, m = len(rows), len(rows[0])
     mean = [Fraction(sum(r[j] for r in rows), n) for j in range(m)]
@@ -121,6 +128,38 @@ class GramTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             GramAccumulator(3).merge(acc)
 
+    def test_matrix_helpers_reject_floats_and_fixed_width_ints(self):
+        class FixedWidth(int):   # stands in for numpy.int64: an int that is not a Python int
+            pass
+
+        for bad in (0.5, True, FixedWidth(3)):
+            with self.assertRaises(StrictTypeError):
+                quadratic_form([[bad]], [2])
+            with self.assertRaises(StrictTypeError):
+                quadratic_form([[1, 0], [0, bad]], [0, 0])   # even where the weight is zero
+            with self.assertRaises(StrictTypeError):
+                diagonal_target([[bad]])
+            with self.assertRaises(StrictTypeError):
+                shrink([[bad]], [[R(1)]], R(1, 2))
+            with self.assertRaises(StrictTypeError):
+                shrink([[R(1)]], [[bad]], R(1, 2))
+            with self.assertRaises(StrictTypeError):
+                psd_check([[bad]])
+        with self.assertRaises(ValueError):
+            quadratic_form([[1, 2]], [1])
+        self.assertEqual(quadratic_form([[R(1, 2), 0], [0, 3]], [2, 1]), 5)
+
+    def test_float_assigned_to_accumulator_state_is_rejected(self):
+        for corrupt in (lambda a: setattr(a, "n", 3.0),
+                        lambda a: a.s.__setitem__(0, 1.5),
+                        lambda a: a.q[1].__setitem__(0, 2.0)):
+            acc = GramAccumulator.from_rows([[1, 2], [3, 5], [4, 4]])
+            corrupt(acc)
+            for use in (acc.K, acc.covariance, lambda: acc.portfolio_variance([1, 1]),
+                        lambda: ols(acc, 1, [0])):
+                with self.assertRaises(StrictTypeError):
+                    use()
+
     def test_variance_comparison_and_budget(self):
         rng = random.Random(46)
         rows = rand_rows(rng, 100, 4, bound=20000)
@@ -156,6 +195,18 @@ class PsdTests(unittest.TestCase):
             psd_check([[1, 2], [3, 1]])
         with self.assertRaises(StrictTypeError):
             psd_check([[1.0]])
+
+    def test_zero_pivots_between_nonunit_pivots(self):
+        self.assertEqual(psd_check([[2, 0, 0, 0], [0, 0, 0, 0], [0, 0, 3, 0], [0, 0, 0, 5]]),
+                         (True, 3, False))
+        # a skipped index followed by coupled, non-unit pivots
+        a = [[4, 0, 2, 2], [0, 0, 0, 0], [2, 0, 5, 1], [2, 0, 1, 6]]
+        self.assertEqual(psd_check(a), (True, 3, False))
+        a[3][3] = 1   # det of the active 3x3 block is exactly 0: still PSD, rank drops
+        self.assertEqual(psd_check(a), (True, 2, False))
+        a[3][3] = 0   # Schur complement goes negative: not PSD
+        self.assertFalse(psd_check(a).is_psd)
+        self.assertFalse(psd_check([[2, 0, 0], [0, 0, 1], [0, 1, 3]]).is_psd)
 
     def test_pairwise_deletion_can_break_psd(self):
         # each pairwise correlation is attainable, but not all three together
@@ -228,19 +279,30 @@ class PsdTests(unittest.TestCase):
 class SolveAndOlsTests(unittest.TestCase):
     def test_solve_matches_construction(self):
         rng = random.Random(50)
-        for _ in range(100):
-            m = rng.randint(1, 6)
-            a = [[R(rng.randint(-9, 9), rng.randint(1, 5)) for _ in range(m)] for _ in range(m)]
+        seen = set()
+        for _ in range(300):
+            m = rng.randint(1, 5)
+            a = [[R(rng.randint(-2, 2), rng.randint(1, 3)) for _ in range(m)] for _ in range(m)]
             x = [R(rng.randint(-9, 9), rng.randint(1, 7)) for _ in range(m)]
             b = [sum((a[i][j] * x[j] for j in range(m)), R(0)) for i in range(m)]
-            try:
-                got = solve_exact(a, b)
-            except UndefinedError:
-                continue
-            self.assertEqual(got, x)
+            singular = frac_det([[v.as_fraction() for v in row] for row in a]) == 0
+            seen.add(singular)
+            if singular:
+                with self.assertRaises(UndefinedError):
+                    solve_exact(a, b)
+            else:
+                self.assertEqual(solve_exact(a, b), x)
+        self.assertEqual(seen, {True, False})
 
     def test_solve_needs_row_exchange_and_detects_singularity(self):
         self.assertEqual(solve_exact([[0, 1], [1, 0]], [3, 4]), [R(4), R(3)])
+        # the exchange is needed at the second pivot, after a non-unit first pivot
+        self.assertEqual(solve_exact([[2, 4, 1], [1, 2, 3], [3, 1, 2]], [7, 6, 6]),
+                         [R(1), R(1), R(1)])
+        with self.assertRaises(StrictTypeError):
+            solve_exact([[1.0]], [1])
+        with self.assertRaises(StrictTypeError):
+            solve_exact([[1]], [0.5])
         with self.assertRaises(UndefinedError):
             solve_exact([[1, 2], [2, 4]], [1, 2])
 

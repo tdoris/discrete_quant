@@ -181,6 +181,19 @@ class EdgeCaseTests(unittest.TestCase):
             Moments.from_pairs((1, 2), (1,))
 
 
+class StateProtectionTests(unittest.TestCase):
+    def test_float_assigned_to_state_is_rejected_before_arithmetic(self):
+        for field in ("n", "sx", "sy", "qx", "qy", "qxy"):
+            m = Moments.from_pairs((1, 2, 3, 4), (1, 3, 2, 5))
+            setattr(m, field, float(getattr(m, field)))
+            for use in (lambda: m.A, lambda: m.B, lambda: m.C, m.mean_x, m.variance_x,
+                        m.covariance, m.correlation, m.slope,
+                        lambda: correlation_above(m, Rational(1, 2)),
+                        lambda: Moments().merge(m)):
+                with self.assertRaises(StrictTypeError):
+                    use()
+
+
 class MergeRollingDeterminismTests(unittest.TestCase):
     def test_merge_is_order_and_partition_independent(self):
         rng = random.Random(14)

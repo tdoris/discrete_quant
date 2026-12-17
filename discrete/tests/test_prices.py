@@ -96,13 +96,70 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(lad.decode_index(k), units)
 
     def test_invalid_ladders_rejected(self):
-        for bands in ([], [(1, 0)], [(100, 5), (100, 1)], [(1, 5), (100, 10)]):
+        for bands in ([], [(1, 0)], [(100, 5), (100, 1)], [(100, 5), (90, 1)]):
             with self.assertRaises(ValueError):
                 Ladder("bad", CENT, "USD", bands)
         with self.assertRaises(ValueError):
             Ladder("bad", CENT, "USD", [(1, 1), (100, 5)], max_units=103)
         with self.assertRaises(StrictTypeError):
             Ladder("bad", CENT, "USD", [(1.0, 1)])
+
+    def test_band_boundary_need_not_lie_on_the_lower_grid(self):
+        lad = Ladder("v", Rational(1), "USD", [(1, 2), (10, 5)], max_units=20)
+        states = [1, 3, 5, 7, 9, 10, 15, 20]
+        self.assertEqual([lad.decode_index(k) for k in range(len(states))], states)
+        self.assertEqual([lad.encode_units(u) for u in states], list(range(len(states))))
+        self.assertEqual(lad.max_index, 7)
+        for off in (0, 2, 8, 11, 14, 21, 25):
+            with self.assertRaises(OffLadderError):
+                lad.encode_units(off)
+        # brute-force agreement on random multi-band ladders
+        rng = random.Random(55)
+        for _ in range(200):
+            bands, start = [], rng.randint(-5, 5)
+            for _ in range(rng.randint(1, 4)):
+                bands.append((start, rng.randint(1, 6)))
+                start += rng.randint(1, 20)
+            lad = Ladder("r", Rational(1), "USD", bands)
+            want = []
+            for i, (b0, step) in enumerate(bands):
+                end = bands[i + 1][0] if i + 1 < len(bands) else b0 + 5 * step
+                want += list(range(b0, end, step))
+            self.assertEqual(want, sorted(set(want)))
+            self.assertEqual([lad.decode_index(k) for k in range(len(want))], want)
+            self.assertEqual([lad.encode_units(u) for u in want], list(range(len(want))))
+            valid = set(want)
+            for u in range(bands[0][0] - 2, want[-1]):
+                if u not in valid:
+                    with self.assertRaises(OffLadderError):
+                        lad.encode_units(u)
+
+    def test_ladder_is_immutable(self):
+        lad = doc_ladder()
+        state = lad.encode(usd("1.00"))
+        for name, value in (("quantum", Rational(1, 50)), ("bands", ((1, 2),)),
+                            ("version", "v9"), ("base_index", 7), ("extra", 1)):
+            with self.assertRaises(AttributeError):
+                setattr(lad, name, value)
+        self.assertEqual(state.price, usd("1.00"))
+        self.assertEqual(hash(lad), hash(doc_ladder()))
+
+    def test_distance_helpers_require_tick_states(self):
+        lad = doc_ladder()
+        a = lad.encode(usd("1.00"))
+        for bad in (0.5, 3, None):
+            with self.assertRaises(StrictTypeError):
+                tick_distance(bad, a)
+            with self.assertRaises(StrictTypeError):
+                tick_distance(a, bad)
+            with self.assertRaises(StrictTypeError):
+                monetary_distance(a, bad)
+            with self.assertRaises(StrictTypeError):
+                decode_price(bad)
+        with self.assertRaises(StrictTypeError):
+            tick_distance(0.0, 0.5)
+        with self.assertRaises(StrictTypeError):
+            encode_price(usd("1.00"), "not a ladder")
 
     def test_three_geometries(self):
         lad = doc_ladder()

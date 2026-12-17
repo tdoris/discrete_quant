@@ -78,6 +78,7 @@ class Moments:
         """Add the statistics of a disjoint block in place."""
         if not isinstance(other, Moments):
             raise StrictTypeError("merge expects Moments")
+        other._state()
         self.n += other.n
         self.sx += other.sx
         self.sy += other.sy
@@ -107,21 +108,33 @@ class Moments:
 
     # -- integer numerators --------------------------------------------------
 
+    def _state(self):
+        """The sufficient statistics, checked: fields are plain attributes, so
+        a float assigned from outside is caught here, before any arithmetic."""
+        key = self._key()
+        for value in key:
+            require_int(value, "accumulator state")
+        return key
+
     @property
     def A(self):
-        return self.n * self.qx - self.sx * self.sx
+        n, sx, _, qx, _, _ = self._state()
+        return n * qx - sx * sx
 
     @property
     def B(self):
-        return self.n * self.qy - self.sy * self.sy
+        n, _, sy, _, qy, _ = self._state()
+        return n * qy - sy * sy
 
     @property
     def C(self):
-        return self.n * self.qxy - self.sx * self.sy
+        n, sx, sy, _, _, qxy = self._state()
+        return n * qxy - sx * sy
 
     # -- exact read-outs -----------------------------------------------------
 
     def _need(self, n_min, what):
+        self._state()
         if self.n < n_min:
             raise UndefinedError(f"{what} requires n >= {n_min}, have n = {self.n}")
 

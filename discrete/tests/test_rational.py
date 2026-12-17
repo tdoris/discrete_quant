@@ -142,6 +142,35 @@ class RadicalRatioTests(unittest.TestCase):
         with self.assertRaises(StrictTypeError):
             s2 > 1.4
 
+    def test_equal_values_hash_equally(self):
+        one = RadicalRatio.from_rational(1)
+        self.assertEqual(one, 1)
+        self.assertEqual(hash(one), hash(1))
+        self.assertEqual(len({one, 1, Rational(1)}), 1)
+        self.assertEqual({1: "present"}.get(one), "present")
+        half = RadicalRatio.sqrt_of(Rational(1, 4))
+        self.assertEqual(hash(half), hash(Rational(1, 2)))
+        self.assertEqual(hash(-half), hash(Rational(-1, 2)))
+        self.assertEqual(hash(RadicalRatio.from_rational(0)), hash(0))
+        s2 = RadicalRatio.sqrt_of(2)
+        self.assertEqual(hash(s2), hash(RadicalRatio.ratio(2, 2)))  # 2/sqrt(2) == sqrt(2)
+        self.assertEqual(s2, RadicalRatio.ratio(2, 2))
+
+    def test_to_float_survives_extreme_squares(self):
+        big = RadicalRatio.sqrt_of(Rational(10**400))
+        small = RadicalRatio.sqrt_of(Rational(1, 10**400))
+        self.assertEqual(big.to_float(), 1e200)
+        self.assertEqual(small.to_float(), 1e-200)
+        self.assertEqual((-big).to_float(), -1e200)
+        self.assertEqual(RadicalRatio.from_rational(0).to_float(), 0.0)
+        rng = random.Random(56)
+        for _ in range(500):
+            r = Rational(rng.randint(1, 10**12), rng.randint(1, 10**12))
+            got = RadicalRatio.sqrt_of(r).to_float()
+            self.assertAlmostEqual(got / (r.num / r.den) ** 0.5, 1.0, places=14)
+            exact = RadicalRatio.from_rational(r)       # sqrt(r^2) == r
+            self.assertEqual(exact.to_float(), r.to_float())
+
     def test_bracket_is_certified(self):
         rng = random.Random(4)
         for _ in range(300):

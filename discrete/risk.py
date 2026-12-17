@@ -55,8 +55,24 @@ def _positive_int(x, name):
     return x
 
 
+def _checked_matrix(matrix):
+    """A square matrix whose entries are all Python int or Rational."""
+    rows = [list(row) for row in matrix]
+    m = len(rows)
+    for row in rows:
+        if len(row) != m:
+            raise ValueError("matrix must be square")
+        for x in row:
+            if type(x) is not int and not isinstance(x, Rational):
+                raise StrictTypeError(
+                    f"matrix entries must be int or Rational, got {type(x).__name__}"
+                )
+    return rows
+
+
 def quadratic_form(matrix, v):
     """v' M v for an integer (or Rational) square matrix and integer vector."""
+    matrix = _checked_matrix(matrix)
     m = len(matrix)
     v = _int_vector(v, m)
     total = 0
@@ -70,20 +86,9 @@ def quadratic_form(matrix, v):
 def _integer_matrix(matrix):
     """Scale a symmetric int/Rational matrix by a positive integer so that all
     entries are ints. Returns the integer matrix."""
-    m = len(matrix)
-    rows = []
-    for row in matrix:
-        if len(row) != m:
-            raise ValueError("matrix must be square")
-        out = []
-        for x in row:
-            if type(x) is int:
-                out.append(Rational(x))
-            elif isinstance(x, Rational):
-                out.append(x)
-            else:
-                raise StrictTypeError("matrix entries must be int or Rational")
-        rows.append(out)
+    rows = [[x if isinstance(x, Rational) else Rational(x) for x in row]
+            for row in _checked_matrix(matrix)]
+    m = len(rows)
     scale = lcm(*(x.den for row in rows for x in row)) if m else 1
     return [[x.num * (scale // x.den) for x in row] for row in rows]
 
@@ -177,6 +182,11 @@ class GramAccumulator:
     def K(self):
         """Integer covariance numerator n X'X - s s'."""
         n, s, q = self.n, self.s, self.q
+        # fields are plain attributes: check them before any arithmetic
+        require_int(n, "accumulator state")
+        _int_vector(s, self.m, "accumulator state")
+        for row in q:
+            _int_vector(row, self.m, "accumulator state")
         return [[n * q[i][j] - s[i] * s[j] for j in range(self.m)] for i in range(self.m)]
 
     def pair_moments(self, i, j):
@@ -278,6 +288,7 @@ def psd_check(matrix):
 
 def diagonal_target(cov):
     """The diagonal of a covariance matrix as a (PSD) shrinkage target."""
+    cov = _checked_matrix(cov)
     m = len(cov)
     return [[cov[i][j] if i == j else Rational(0) for j in range(m)] for i in range(m)]
 
@@ -290,6 +301,7 @@ def shrink(cov, target, weight):
         raise StrictTypeError("weight must be a Rational or int")
     if lam < 0 or lam > 1:
         raise ValueError("shrinkage weight must be in [0, 1]")
+    cov, target = _checked_matrix(cov), _checked_matrix(target)
     m = len(cov)
     if len(target) != m:
         raise ValueError("target has a different shape")
@@ -360,7 +372,11 @@ class OlsResult(NamedTuple):
 
 def ols(acc, y, xs, scales=1):
     """Exact OLS of instrument ``y`` on instruments ``xs`` with an intercept,
-    from the accumulator's sufficient statistics (normal equations on K)."""
+    from the accumulator's sufficient statistics (normal equations on K).
+
+    Raises ``UndefinedError`` for collinear regressors. A constant response is
+    also rejected as a whole: its slopes would all be zero but R^2 is
+    undefined, and one policy for the result is simpler than a partial one."""
     acc._need(2, "OLS")
     xs = list(xs)
     if y in xs or len(set(xs)) != len(xs) or not xs:

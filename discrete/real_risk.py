@@ -21,7 +21,7 @@ from .moments import Moments
 from .parity import BRACKET
 from .rational import Rational
 from .real_parity import float_returns
-from .realdata import QUANTUM, load_universe
+from .realdata import QUANTUM, aligned_universe, manifest
 from .returns import common_denominator, quantise_return
 from .risk import (
     GramAccumulator, historical_es, historical_var, ols, psd_check,
@@ -31,9 +31,11 @@ S8 = 10**8
 
 
 def _rel(value, exact):
-    """|value - exact| / |exact| as a float, measured exactly."""
+    """|value - exact| / |exact| as a float, measured exactly. Where the exact
+    value is zero there is no relative error; the absolute error is returned."""
     exact = exact.as_fraction() if isinstance(exact, Rational) else exact
-    return float(abs(Fraction(float(value)) - exact) / abs(exact))
+    diff = abs(Fraction(float(value)) - exact)
+    return float(diff / abs(exact)) if exact else float(diff)
 
 
 def exact_portfolio_variance(returns, v):
@@ -65,27 +67,25 @@ def section_covariance(tickers, exact_r, fl, window=30):
     print(f"   time: exact Gram {t_exact:.1f}s, exact PSD test {t_psd:.1f}s, numpy.cov {t_float:.4f}s")
 
     starts = list(range(0, n - window + 1, window))
-    negative = chol_fail = rank_wrong = 0
-    worst = 0.0
+    negative = rank_differs = 0
+    worst, ranks = 0.0, set()
     for lo in starts:
         cols = [common_denominator(r[lo:lo + window])[0] for r in exact_r]
-        k = GramAccumulator.from_columns(cols).K()
-        res = psd_check(k)
-        assert res.is_psd and res.rank == window - 1
+        res = psd_check(GramAccumulator.from_columns(cols).K())
+        if not res.is_psd:
+            raise AssertionError("an exact Gram matrix on common rows must be PSD")
+        ranks.add(res.rank)
         f = np.cov(fl[:, lo:lo + window])
         eig = np.linalg.eigvalsh(f)
         negative += eig[0] < 0
         worst = min(worst, eig[0] / eig[-1])
-        rank_wrong += np.linalg.matrix_rank(f) != res.rank
-        try:
-            np.linalg.cholesky(f)
-        except np.linalg.LinAlgError:
-            chol_fail += 1
+        rank_differs += np.linalg.matrix_rank(f) != res.rank
     print(f"   {len(starts)} windows of {window} days (fewer days than instruments, so the matrix is singular):")
-    print(f"     exact: PSD in all {len(starts)}, rank exactly {window - 1} in all")
+    print(f"     exact: PSD in all {len(starts)}; exact rank {min(ranks)} to {max(ranks)} "
+          f"(at most {window - 1} is possible)")
     print(f"     numpy: smallest eigenvalue negative in {negative} of {len(starts)} "
-          f"(worst {worst:.1e} of the largest); Cholesky fails in {chol_fail}; "
-          f"matrix_rank differs from the exact rank in {rank_wrong}")
+          f"(worst {worst:.1e} of the largest); tolerance-based matrix_rank differs "
+          f"from the exact rank in {rank_differs}")
     return acc, scales
 
 
@@ -193,20 +193,24 @@ def section_ols(tickers, fl, acc, scales):
 
 
 def main(data_dir="discrete/data"):
-    universe, failures = load_universe(data_dir)
-    series = {t: s for t, s in universe.items() if t not in failures}
+    try:
+        series, dates, failures = aligned_universe(data_dir)
+    except ValueError as exc:
+        sys.exit(f"cannot run: {exc}")
     tickers = sorted(series)
-    n = len(series[tickers[0]].gross)
-    dates = series[tickers[0]].dates
+    n = len(dates) - 1
     exact_r = [[g - 1 for g in series[t].gross] for t in tickers]
-    fr = float_returns(series, 0, n)
+    fr = float_returns(series, 0, n)  # subtraction-first: the fairer float form
     fl = np.array([fr[t] for t in tickers])
     px = pd.read_csv(f"{data_dir}/adjusted.csv").pivot(index="date", columns="ticker", values="close")
     bbg = px.loc[dates, tickers].pct_change().iloc[1:].to_numpy().T
     quant = [[quantise_return(r, S8).value for r in col] for col in exact_r]
     rng = random.Random(20261217)
     print("PORTFOLIO RISK PARITY ON REAL DAILY DATA")
-    print(f"   {len(tickers)} instruments, {dates[0]} to {dates[-1]}, {n} daily returns each")
+    print(f"   {len(tickers)} instruments, {dates[0]} to {dates[-1]}, {n} daily returns each, "
+          f"one common calendar")
+    print(f"   inputs: {manifest(data_dir)}")
+    print(f"   excluded after validation: {sorted(failures) if failures else 'none'}")
     acc, scales = section_covariance(tickers, exact_r, fl)
     section_portfolios(tickers, exact_r, fl, bbg, quant, acc, scales, rng)
     section_var(series, tickers, exact_r, fl, rng)

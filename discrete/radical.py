@@ -9,7 +9,7 @@ without evaluating a square root. It is not closed under addition, which is
 deliberately unsupported. Use ``bracket`` for a certified rational interval.
 """
 
-from math import isqrt, sqrt
+from math import isqrt
 
 from .errors import StrictTypeError, UndefinedError
 from .rational import Ordering, Rational, compare_rational
@@ -125,6 +125,10 @@ class RadicalRatio:
         return self._sign == o._sign and self._square == o._square
 
     def __hash__(self):
+        # equal values must hash equally, and a rational-valued radical
+        # compares equal to the corresponding Rational / int
+        if self.is_rational():
+            return hash(self.to_rational())
         return hash((self._sign, self._square))
 
     def __lt__(self, other):
@@ -177,8 +181,16 @@ class RadicalRatio:
         return lo, hi
 
     def to_float(self):
-        """Explicit float conversion, for the reporting/ML boundary only."""
-        return self._sign * sqrt(self._square.num / self._square.den)
+        """Explicit float conversion, for the reporting/ML boundary only.
+
+        Takes an integer square root at about 80 bits and divides once, so the
+        result is accurate whenever it is representable, even if the square
+        itself would overflow or underflow a float."""
+        p, q = self._square.num, self._square.den
+        if p == 0:
+            return 0.0
+        k = max(0, 80 - (p * q).bit_length() // 2)
+        return self._sign * (isqrt((p * q) << (2 * k)) / (q << k))
 
     def __repr__(self):
         return f"RadicalRatio({self._sign}, {self._square!r})"
