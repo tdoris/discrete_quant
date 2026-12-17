@@ -13,8 +13,11 @@
 # with whatever history Bloomberg returns; the studies choose their own panel.
 #
 # Usage, from the repository root:
-#   Rscript discrete/tools/fetch_daily.R [index] [out_dir] [start] [end]
+#   Rscript discrete/tools/fetch_daily.R [index] [out_dir] [start] [end] [actions-only]
 #   Rscript discrete/tools/fetch_daily.R "SPX Index" discrete/data_sp500
+# With a fifth argument "actions-only", prices and the universe are left as
+# they are and only actions.csv is fetched again, for the instruments in
+# universe.csv.
 suppressPackageStartupMessages({library(streamline); library(dplyr)})
 
 args  <- commandArgs(trailingOnly = TRUE)
@@ -23,9 +26,12 @@ OUT   <- if (length(args) >= 2) args[2] else file.path("discrete", "data_sp500")
 START <- if (length(args) >= 3) args[3] else "2022-01-03"
 END   <- if (length(args) >= 4) args[4] else "2026-12-16"
 CHUNK <- 50
+ACTIONS_ONLY <- length(args) >= 5 && args[5] == "actions-only"
 dir.create(OUT, showWarnings = FALSE, recursive = TRUE)
 
 streamline:::bb_establish_connection()
+
+if (!ACTIONS_ONLY) {
 
 # -- point-in-time universe ---------------------------------------------------
 years <- seq(as.integer(substr(START, 1, 4)), as.integer(substr(END, 1, 4)))
@@ -73,10 +79,17 @@ cat(sprintf("adjusted:   %d rows, %d instruments\n", nrow(adj), n_distinct(adj$t
 adj %>% mutate(date = format(date), close = sprintf("%.17g", close)) %>%
   write.csv(file.path(OUT, "adjusted.csv"), row.names = FALSE, quote = FALSE)
 
+}  # end of the price section
+
 # -- corporate actions --------------------------------------------------------
+if (ACTIONS_ONLY) TICKERS <- read.csv(file.path(OUT, "universe.csv"))$ticker
 one <- function(tk) {
   get <- function(f) tryCatch(f(tk), error = function(e) NULL)
-  rows <- bind_rows(get(streamline:::bb_fetch_splits), get(streamline:::bb_fetch_dividends))
+  # splits come from the split table only; two dividends of the same size and
+  # type on one ex-date are two payments, so rows are never de-duplicated
+  dv <- get(streamline:::bb_fetch_dividends)
+  if (!is.null(dv) && nrow(dv) && "dividend_type" %in% names(dv)) dv <- dv[dv$dividend_type != "Stock Split", ]
+  rows <- bind_rows(get(streamline:::bb_fetch_splits), dv)
   if (is.null(rows) || !nrow(rows) || !"ex_date" %in% names(rows)) return(NULL)
   rows %>% transmute(ticker = tk, ex_date = format(as.Date(ex_date)),
                      type = dividend_type,
@@ -85,7 +98,7 @@ one <- function(tk) {
 actions <- bind_rows(lapply(seq_along(TICKERS), function(i) {
   if (i %% 100 == 0) cat(sprintf("actions %d/%d\n", i, length(TICKERS)))
   one(TICKERS[i])
-})) %>% distinct() %>% filter(!is.na(ex_date)) %>% arrange(ticker, ex_date)
+})) %>% filter(!is.na(ex_date)) %>% arrange(ticker, ex_date)
 cat(sprintf("actions:    %d rows\n", nrow(actions)))
 print(table(actions$type))
 write.csv(actions, file.path(OUT, "actions.csv"), row.names = FALSE, quote = TRUE)

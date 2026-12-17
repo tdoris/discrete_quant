@@ -39,3 +39,15 @@ sectors <- bind_rows(lapply(chunks, function(tk) {
 write.csv(sectors, file.path(OUT, "sectors.csv"), row.names = FALSE, quote = TRUE)
 cat(sprintf("sectors: %d instruments\n", nrow(sectors)))
 print(table(sectors$sector, useNA = "ifany"))
+
+# volume.csv   ticker,date,volume   daily share volume, for a liquidity control
+dates <- range(as.Date(read.csv(file.path(OUT, "unadjusted.csv"))$date))
+volume <- bind_rows(lapply(chunks, function(tk) {
+  x <- bdh(tk, "PX_VOLUME", dates[1], dates[2])
+  bind_rows(lapply(names(x), function(n) {
+    if (!nrow(x[[n]])) return(NULL)
+    data.frame(ticker = n, date = format(x[[n]]$date), volume = sprintf("%.0f", x[[n]]$PX_VOLUME))
+  }))
+})) %>% filter(volume != "NA") %>% arrange(ticker, date)
+write.csv(volume, file.path(OUT, "volume.csv"), row.names = FALSE, quote = FALSE)
+cat(sprintf("volume: %d rows, %d instruments\n", nrow(volume), n_distinct(volume$ticker)))

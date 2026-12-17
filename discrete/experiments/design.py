@@ -22,11 +22,45 @@ Common to all experiments
   * models for validation are fitted on train; models for holdout on
     train + validation.
 
+Version 2 (this file). Version 1 was frozen at commit f247e3f9 and its
+holdout was evaluated once. A review then found that version 1 chose its
+universe with information from the whole sample (a balanced panel of
+instruments with complete histories). Version 2 changes, and only changes:
+
+  * universe: at each rebalance date, the instruments known to be index
+    members at that date (latest membership snapshot on or before it) that
+    have a close on every day of the lookback. Instruments that later leave
+    the index or stop trading are included while they qualify. A label is
+    missing, and the row dropped, if the instrument stops trading inside the
+    label window: delisting returns are not modelled;
+  * the primary endpoint is computed as one ratio, (mean baseline error -
+    mean error with the discrete family) / mean label variance, and its
+    interval resamples dates for numerator and denominator together, so the
+    interval is for the number displayed;
+  * intervals are not reported when there are fewer than two blocks of dates;
+    the B1 block is 4 dates rather than 6 so that its 10 or 11 evaluation
+    dates give an interval at all. A block of 4 still spans the three dates
+    whose 60-day labels overlap, but an interval from so few dates is weakly
+    calibrated and is to be read as indicative only;
+  * pre-specified secondary analyses: the same endpoint with sector and
+    liquidity controls added to both models, and (B1, B4) turnover and a
+    trading-cost assumption;
+  * only the partitions being evaluated are featurised, labelled or
+    summarised.
+
+Feature lists, horizons, lookback, step, split, thresholds, seeds and the
+other bootstrap block are unchanged from version 1. The same calendar period forms
+the holdout, and version 1's holdout results for that period have been seen.
+The version 2 holdout is therefore a corrected re-estimate, not a fresh
+out-of-sample test.
+
 Standard library only, so the design and its tests run anywhere.
 """
 
 import random
 
+DESIGN_VERSION = 2
+COST_BPS_PER_SIDE = 5     # assumed cost of trading one leg once, in basis points of notional
 LOOKBACK = 120            # trading days of history behind every feature
 HORIZON = 20              # label horizon for instrument and relative-return labels
 PAIR_HORIZON = 60         # label horizon for future pair correlation
@@ -39,7 +73,7 @@ QUANT_SCALE = 10**8       # integer return scale for ordinal and count features
 N_PAIRS = 3000            # seeded random sample of pairs
 PAIR_SEED = 20261217
 BOOTSTRAP_BLOCK = 3       # rebalance dates per block (B2, B3, B4)
-PAIR_BOOTSTRAP_BLOCK = 6  # B1: 60-day labels on a 20-day step overlap two dates each way
+PAIR_BOOTSTRAP_BLOCK = 4  # B1: 60-day labels on a 20-day step overlap two dates each way (v1: 6)
 BOOTSTRAP_RESAMPLES = 2000
 BOOTSTRAP_SEED = 1
 CONFIDENCE = 0.95
@@ -143,30 +177,68 @@ def rank_ic(feature, target):
     return sum((a - mf) * (b - mt) for a, b in zip(rf, rt)) / (sff * stt) ** 0.5
 
 
+def _block_samples(n, block, resamples, seed):
+    """Index lists of length n built from moving blocks. Deterministic."""
+    starts = n - block + 1
+    rng = random.Random(seed)
+    for _ in range(resamples):
+        sample = []
+        while len(sample) < n:
+            s = rng.randrange(starts)
+            sample.extend(range(s, s + block))
+        yield sample[:n]
+
+
+def _interval(stats, level):
+    stats = sorted(stats)
+    tail = (1 - level) / 2
+    return stats[int(tail * len(stats))], stats[min(len(stats) - 1, int((1 - tail) * len(stats)))]
+
+
 def block_bootstrap(values, level=CONFIDENCE, block=BOOTSTRAP_BLOCK,
                     resamples=BOOTSTRAP_RESAMPLES, seed=BOOTSTRAP_SEED):
     """Mean of a date-ordered series with a moving-block bootstrap interval.
-    Returns (mean, low, high). Deterministic for a given seed."""
+    Returns (mean, low, high). Deterministic for a given seed.
+
+    Missing values (None, NaN) are dropped first, which closes the gap they
+    leave: blocks then span dates that were not adjacent. With fewer than two
+    blocks of values the resamples are (nearly) all the same sample, so no
+    interval is given: low and high are None.
+    """
     values = [v for v in values if v is not None and v == v]
     n = len(values)
     if n == 0:
         return None
     mean = sum(values) / n
-    block = min(block, n)
-    starts = n - block + 1
-    rng = random.Random(seed)
-    means = []
-    for _ in range(resamples):
-        sample = []
-        while len(sample) < n:
-            s = rng.randrange(starts)
-            sample.extend(values[s:s + block])
-        means.append(sum(sample[:n]) / n)
-    means.sort()
-    tail = (1 - level) / 2
-    lo = means[int(tail * resamples)]
-    hi = means[min(resamples - 1, int((1 - tail) * resamples))]
-    return mean, lo, hi
+    if n < 2 * block:
+        return mean, None, None
+    means = [sum(values[i] for i in idx) / n for idx in _block_samples(n, block, resamples, seed)]
+    return (mean,) + _interval(means, level)
+
+
+def block_bootstrap_ratio(numerators, denominators, level=CONFIDENCE, block=BOOTSTRAP_BLOCK,
+                          resamples=BOOTSTRAP_RESAMPLES, seed=BOOTSTRAP_SEED):
+    """sum(numerators) / sum(denominators) over dates, with a moving-block
+    bootstrap interval in which each resample draws the same dates for both.
+    Returns (ratio, low, high); low and high are None with fewer than two
+    blocks of dates. Every value must be present."""
+    n = len(numerators)
+    if n != len(denominators):
+        raise ValueError("numerators and denominators must be aligned")
+    if n == 0:
+        return None
+    total = sum(denominators)
+    if total == 0:
+        return None
+    ratio = sum(numerators) / total
+    if n < 2 * block:
+        return ratio, None, None
+    stats = []
+    for idx in _block_samples(n, block, resamples, seed):
+        d = sum(denominators[i] for i in idx)
+        if d != 0:
+            stats.append(sum(numerators[i] for i in idx) / d)
+    return (ratio,) + _interval(stats, level)
 
 
 def bonferroni_level(tests=PRIMARY_ENDPOINTS, level=CONFIDENCE):

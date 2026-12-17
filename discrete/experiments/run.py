@@ -1,9 +1,12 @@
 """Run the Track B walk-forward experiments B1-B4 on the real daily panel.
 
-    discrete/.venv/bin/python -m discrete.experiments.run [data_dir] [--holdout]
+    discrete/.venv/bin/python -m discrete.experiments.run [data_dir] [--holdout] [--json FILE]
 
-Without ``--holdout`` only the train and validation partitions are evaluated.
-The holdout is to be run once, after the design in ``design.py`` is committed.
+Without ``--holdout`` only the train and validation partitions are
+featurised, labelled and evaluated. ``--holdout`` refuses to run unless the
+``discrete`` tree is committed, and appends a line to
+``discrete/experiments/holdout_runs.log`` so that every evaluation of the
+holdout is on record.
 
 For each experiment the report gives, per feature, the mean cross-sectional
 rank correlation with the label on each partition, and the primary endpoint:
@@ -12,9 +15,15 @@ added to the baseline features (positive = lower error with the discrete
 features), with a block-bootstrap interval over rebalance dates.
 """
 
+import csv
+import datetime
+import json
+import os
 import random
+import subprocess
 import sys
 import time
+import warnings
 from itertools import combinations
 
 import numpy as np
@@ -27,35 +36,85 @@ from ..dependence import (
 from ..errors import UndefinedError
 from ..native import auto
 from ..rational import Rational
-from ..real_parity import describe_panel
 from ..real_paths import exact_states
-from ..realdata import aligned_universe
+from ..realdata import QUANTUM, manifest, point_in_time_panel
 from ..returns import quantise_return
 from . import design as D
 
 NAN = float("nan")
+HOLDOUT_LOG = os.path.join(os.path.dirname(__file__), "holdout_runs.log")
+warnings.filterwarnings("ignore", category=RuntimeWarning)     # all-NaN rows are expected
 
 
 # -- panel --------------------------------------------------------------------
 
 class Panel:
+    """Point-in-time, unbalanced. Row i is an instrument, column j a calendar
+    date (closes, states, dollar volume) or the return from date j to j + 1."""
+
     def __init__(self, data_dir):
-        series, dates, failures, partial = aligned_universe(data_dir)
-        self.tickers = sorted(series)
-        self.dates = dates
-        self.n = len(dates) - 1
-        describe_panel(data_dir, series, dates, failures, partial)
+        pit = point_in_time_panel(data_dir)
+        self.pit = pit
+        self.tickers = sorted(pit.series)
+        self.dates = pit.dates
+        self.n = len(pit.dates) - 1
+        m = len(self.tickers)
+        print(f"   data: {data_dir}; " + manifest(data_dir).replace("\n", "; "))
+        print(f"   {m} validated instruments on a calendar of {len(self.dates)} dates "
+              f"({self.dates[0]} to {self.dates[-1]}); left out: "
+              + ("; ".join(f"{t.replace(' US Equity', '')} ({why})" for t, why in sorted(pit.excluded.items()))
+                 or "none"))
         t0 = time.perf_counter()
-        # exact inputs for the discrete features
-        self.states = np.array([exact_states(series[t].gross) for t in self.tickers], dtype=np.int64)
-        self.quant = [[quantise_return(g - 1, D.QUANT_SCALE).value for g in series[t].gross]
-                      for t in self.tickers]
-        # float inputs for the baselines and for every label
-        self.logret = np.log(np.array([[g.to_float() for g in series[t].gross]
-                                       for t in self.tickers]))
-        self.market = self.logret.mean(axis=0)
-        print(f"   exact log states and quantised returns prepared in {time.perf_counter() - t0:.0f}s",
-              flush=True)
+        self.first = np.array([pit.start[t] for t in self.tickers])
+        self.last = np.array([pit.start[t] + len(pit.series[t].dates) - 1 for t in self.tickers])
+        self.logret = np.full((m, self.n), NAN)
+        self.states = np.zeros((m, self.n + 1), dtype=np.int64)      # exact log states, own anchor
+        self.quant = np.zeros((m, self.n), dtype=np.int64)           # exact quantised returns
+        close = np.full((m, self.n + 1), NAN)
+        for i, t in enumerate(self.tickers):
+            s, a = pit.series[t], pit.start[t]
+            k = len(s.gross)
+            self.logret[i, a:a + k] = np.log([g.to_float() for g in s.gross])
+            self.states[i, a:a + k + 1] = exact_states(s.gross)
+            self.quant[i, a:a + k] = [quantise_return(g - 1, D.QUANT_SCALE).value for g in s.gross]
+            close[i, a:a + k + 1] = [(QUANTUM * u).to_float() for u in s.units]
+        self.market = np.nanmean(self.logret, axis=0)
+        # controls: GICS sector (current classification) and dollar volume
+        where = {t: i for i, t in enumerate(self.tickers)}
+        day = {d: j for j, d in enumerate(self.dates)}
+        sector = {}
+        path = os.path.join(data_dir, "sectors.csv")
+        if os.path.exists(path):
+            with open(path, newline="") as fh:
+                sector = {r["ticker"]: r["sector"] for r in csv.DictReader(fh)}
+        # instruments with no classification (mostly delisted) form their own group
+        names = sorted({v for v in sector.values() if v}) + ["(unclassified)"]
+        self.sector_names = names
+        self.sector = np.array([names.index(sector.get(t) or "(unclassified)") for t in self.tickers])
+        self.classified = self.sector != len(names) - 1
+        volume = np.full((m, self.n + 1), NAN)
+        path = os.path.join(data_dir, "volume.csv")
+        if os.path.exists(path):
+            with open(path, newline="") as fh:
+                for r in csv.DictReader(fh):
+                    if r["ticker"] in where and r["date"] in day:
+                        volume[where[r["ticker"]], day[r["date"]]] = float(r["volume"])
+        self.dollar_volume = close * volume
+        self.has_controls = len(names) > 1 and bool(np.isfinite(volume).any())
+        print(f"   exact log states and quantised returns prepared in {time.perf_counter() - t0:.0f}s; "
+              f"sector known for {int(self.classified.sum())} instruments, "
+              f"volume for {int(np.isfinite(volume).any(axis=1).sum())}", flush=True)
+
+    def eligible(self, t, lookback):
+        """Instruments usable at return index t: known index members at
+        dates[t] with a close on every date in [t - lookback, t]."""
+        day = self.dates[t]
+        member = np.array([self.pit.member(tk, day) for tk in self.tickers])
+        return member & (self.first <= t - lookback) & (self.last >= t)
+
+    def liquidity(self, t, lookback):
+        """log median dollar volume over the lookback closes."""
+        return np.log(np.nanmedian(self.dollar_volume[:, t - lookback:t + 1], axis=1))
 
 
 # -- evaluation ---------------------------------------------------------------
@@ -80,17 +139,32 @@ def _ic(f, y):
 def _fmt_ci(res, scale=1.0, digits=4):
     if res is None:
         return "n/a"
-    m, lo, hi = (v * scale for v in res)
-    return f"{m:+.{digits}f} [{lo:+.{digits}f}, {hi:+.{digits}f}]"
+    m, lo, hi = res
+    if lo is None:
+        return f"{m * scale:+.{digits}f} [too few dates for an interval]"
+    return f"{m * scale:+.{digits}f} [{lo * scale:+.{digits}f}, {hi * scale:+.{digits}f}]"
 
 
-def evaluate(name, feats, labels, points, horizon, holdout, extra_labels=None,
-             block=D.BOOTSTRAP_BLOCK):
-    """feats: {feature: {t: array}}, labels: {t: array}."""
+def _interval_only(res, scale=1.0, digits=4):
+    if res is None or res[1] is None:
+        return "n/a"
+    return f"[{res[1] * scale:+.{digits}f}, {res[2] * scale:+.{digits}f}]"
+
+
+def used_points(parts, holdout):
+    return parts["train"] + parts["validation"] + (parts["holdout"] if holdout else [])
+
+
+def evaluate(name, feats, labels, parts, holdout, extra_labels=None,
+             block=D.BOOTSTRAP_BLOCK, controls=None):
+    """feats: {feature: {t: array}}, labels: {t: array}, controls: {t: 2-D array}.
+    Only dates in the evaluated partitions are read. Returns the numbers
+    printed, and the out-of-sample predictions of both models."""
     spec = D.FEATURES[name]
-    parts = D.split_points(points, horizon)
     boot = lambda values, **kw: D.block_bootstrap(values, block=block, **kw)
     shown = ["train", "validation"] + (["holdout"] if holdout else [])
+    points = used_points(parts, holdout)
+    out = {"dates": {p: len(parts[p]) for p in shown}, "features": {}, "endpoint": {}}
     print(f"   label: {spec['label']}")
     print("   rebalance dates: " + ", ".join(f"{p} {len(parts[p])}" for p in parts)
           + f" (holdout {'evaluated' if holdout else 'not evaluated'})")
@@ -107,47 +181,65 @@ def evaluate(name, feats, labels, points, horizon, holdout, extra_labels=None,
             if holdout:
                 line += f"{_fmt_ci(boot(cells['holdout'])):<30}"
             print(line)
+            out["features"][f] = {"set": kind, "coverage": float(cover),
+                                  "train": float(np.nanmean(cells["train"])),
+                                  **{p: boot(cells[p]) for p in shown[1:]}}
 
-    def design_matrix(t, names):
-        x = np.column_stack([_centred_ranks(feats[f][t]) for f in names])
-        y = labels[t] - np.nanmean(labels[t])
-        return x, y
+    everything = spec["baseline"] + spec["discrete"]
+    nb = len(spec["baseline"])
+    one = lambda x: np.column_stack([np.ones(len(x)), x])
 
-    def fit_and_score(fit_dates, eval_dates):
-        everything = spec["baseline"] + spec["discrete"]
-        nb = len(spec["baseline"])
+    def fit_and_score(fit_dates, eval_dates, with_controls):
         rows = {}
         for t in list(fit_dates) + list(eval_dates):
-            x, y = design_matrix(t, everything)
-            ok = ~(np.isnan(x).any(axis=1) | np.isnan(y))     # identical coverage for both models
-            rows[t] = (x[ok], y[ok])
-        xf = np.vstack([rows[t][0] for t in fit_dates])
-        yf = np.concatenate([rows[t][1] for t in fit_dates])
-        one = lambda x: np.column_stack([np.ones(len(x)), x])
-        beta_base, *_ = np.linalg.lstsq(one(xf[:, :nb]), yf, rcond=None)
-        beta_full, *_ = np.linalg.lstsq(one(xf), yf, rcond=None)
-        base, full, null = [], [], []
+            x = np.column_stack([_centred_ranks(feats[f][t]) for f in everything])
+            c = controls[t] if with_controls else np.zeros((len(x), 0))
+            y = labels[t].astype(float)
+            ok = ~(np.isnan(x).any(axis=1) | np.isnan(c).any(axis=1) | np.isnan(y))
+            y = y - y[ok].mean() if ok.any() else y       # identical rows for both models
+            rows[t] = (ok, x[ok], c[ok], y[ok])
+        base_x = lambda t: np.column_stack([rows[t][2], rows[t][1][:, :nb]])
+        full_x = lambda t: np.column_stack([rows[t][2], rows[t][1]])
+        yf = np.concatenate([rows[t][3] for t in fit_dates])
+        beta_base, *_ = np.linalg.lstsq(one(np.vstack([base_x(t) for t in fit_dates])), yf, rcond=None)
+        beta_full, *_ = np.linalg.lstsq(one(np.vstack([full_x(t) for t in fit_dates])), yf, rcond=None)
+        base, full, null, preds = [], [], [], {}
         for t in eval_dates:
-            x, y = rows[t]
-            base.append(float(np.mean((y - one(x[:, :nb]) @ beta_base) ** 2)))
-            full.append(float(np.mean((y - one(x) @ beta_full) ** 2)))
+            ok, _, _, y = rows[t]
+            pb, pf = one(base_x(t)) @ beta_base, one(full_x(t)) @ beta_full
+            base.append(float(np.mean((y - pb) ** 2)))
+            full.append(float(np.mean((y - pf) ** 2)))
             null.append(float(np.mean(y ** 2)))
-        return base, full, null
+            both = np.full((2, len(ok)), NAN)
+            both[0, ok], both[1, ok] = pb, pf
+            preds[t] = both
+        return base, full, null, preds
 
-    print(f"\n   primary endpoint: squared error with baseline features, and with the discrete "
-          f"family added")
     bonf = D.bonferroni_level()
     runs = [("validation", parts["train"], parts["validation"])]
     if holdout:
         runs.append(("holdout", parts["train"] + parts["validation"], parts["holdout"]))
-    for label, fit_dates, eval_dates in runs:
-        base, full, null = fit_and_score(fit_dates, eval_dates)
-        gain = [(b - f) / n for b, f, n in zip(base, full, null)]
-        print(f"   {label:<11} error as a share of the label's cross-sectional variance: "
-              f"baseline {np.mean(base) / np.mean(null):.4f}, with discrete {np.mean(full) / np.mean(null):.4f}")
-        print(f"   {'':<11} reduction from adding the discrete family, share of variance: "
-              f"{_fmt_ci(boot(gain))}  "
-              f"({bonf * 100:.2f}% interval {_fmt_ci(boot(gain, level=bonf))[8:]})")
+    specs = [("primary endpoint", False)]
+    if controls is not None:
+        specs.append(("secondary: with sector and liquidity controls in both models", True))
+    out["predictions"] = {}
+    for title, with_controls in specs:
+        print(f"\n   {title}: squared error with baseline features, and with the discrete family added")
+        for label, fit_dates, eval_dates in runs:
+            base, full, null, preds = fit_and_score(fit_dates, eval_dates, with_controls)
+            gain = [b - f for b, f in zip(base, full)]
+            res = D.block_bootstrap_ratio(gain, null, block=block)
+            wide = D.block_bootstrap_ratio(gain, null, block=block, level=bonf)
+            print(f"   {label:<11} error as a share of the label's cross-sectional variance: "
+                  f"baseline {np.sum(base) / np.sum(null):.4f}, with discrete {np.sum(full) / np.sum(null):.4f}")
+            print(f"   {'':<11} reduction from adding the discrete family (the difference of those two): "
+                  f"{_fmt_ci(res)}  ({bonf * 100:.2f}% interval {_interval_only(wide)})")
+            key = "controlled" if with_controls else "endpoint"
+            out.setdefault(key, {})[label] = {
+                "baseline": float(np.sum(base) / np.sum(null)), "full": float(np.sum(full) / np.sum(null)),
+                "reduction": res, "bonferroni": wide, "dates": len(eval_dates)}
+            if not with_controls:
+                out["predictions"][label] = preds
     if extra_labels:
         for title, other in extra_labels.items():
             print(f"\n   secondary label: {title} (mean rank correlation)")
@@ -157,6 +249,24 @@ def evaluate(name, feats, labels, points, horizon, holdout, extra_labels=None,
                     print(f"   {f:<30}{kind:<10}" + "".join(
                         f"{p} {_fmt_ci(boot(cells[p]))}   " for p in shown))
     sys.stdout.flush()
+    return out
+
+
+def instrument_controls(panel, t, eligible):
+    """Sector indicator columns and centred liquidity rank."""
+    k = len(panel.sector_names)
+    dummies = np.zeros((len(panel.tickers), k))
+    dummies[np.arange(len(panel.tickers)), panel.sector] = 1.0
+    liq = np.where(eligible, panel.liquidity(t, D.LOOKBACK), NAN)
+    return np.column_stack([dummies[:, 1:], _centred_ranks(liq)])     # one sector is the reference
+
+
+def pair_controls(panel, t, eligible, ix, iy):
+    """Same-sector indicator and the centred rank of the pair's mean log liquidity."""
+    sx, sy = panel.sector[ix], panel.sector[iy]
+    same = ((sx == sy) & panel.classified[ix] & panel.classified[iy]).astype(float)
+    liq = np.where(eligible, panel.liquidity(t, D.LOOKBACK), NAN)
+    return np.column_stack([same, _centred_ranks((liq[ix] + liq[iy]) / 2)])
 
 
 # -- B2 and B3: per-instrument path and event features ------------------------
@@ -166,27 +276,31 @@ def _log(x):
 
 
 def instrument_experiments(panel, holdout):
-    points = D.rebalance_points(panel.n, D.LOOKBACK, D.HORIZON)
+    parts = D.split_points(D.rebalance_points(panel.n, D.LOOKBACK, D.HORIZON), D.HORIZON)
+    points = used_points(parts, holdout)
     m = len(panel.tickers)
     b2 = {f: {} for f in D.FEATURES["B2"]["baseline"] + D.FEATURES["B2"]["discrete"]}
     b3 = {f: {} for f in D.FEATURES["B3"]["baseline"] + D.FEATURES["B3"]["discrete"]}
-    future_vol, future_ret, days_per_event = {}, {}, {h: [] for h in D.EVENT_THRESHOLDS}
+    future_vol, future_ret, controls, counts = {}, {}, {}, []
+    lookback_per_event = {h: [] for h in D.EVENT_THRESHOLDS}
     t0 = time.perf_counter()
     for t in points:
+        elig = panel.eligible(t, D.LOOKBACK)
+        counts.append(int(elig.sum()))
+        keep = lambda col: np.where(elig, col, NAN)
         r = panel.logret[:, t - D.LOOKBACK:t]
-        rv = r.std(axis=1, ddof=1)
-        b2["log_realised_vol"][t] = np.log(rv)
-        b2["log_realised_vol_20d"][t] = np.log(r[:, -20:].std(axis=1, ddof=1))
+        b2["log_realised_vol"][t] = keep(np.log(r.std(axis=1, ddof=1)))
+        b2["log_realised_vol_20d"][t] = keep(np.log(r[:, -20:].std(axis=1, ddof=1)))
         bars = r.reshape(m, D.LOOKBACK // 5, 5).sum(axis=2)
-        b3["log_vol_5day_bars"][t] = np.log(bars.std(axis=1, ddof=1))
-        b2["log_mean_abs_return"][t] = np.log(np.abs(r).mean(axis=1))
-        b2["abs_trend"][t] = np.abs(r.sum(axis=1))
+        b3["log_vol_5day_bars"][t] = keep(np.log(bars.std(axis=1, ddof=1)))
+        b2["log_mean_abs_return"][t] = keep(np.log(np.abs(r).mean(axis=1)))
+        b2["abs_trend"][t] = keep(np.abs(r.sum(axis=1)))
         a, b = r[:, 1:] - r[:, 1:].mean(axis=1, keepdims=True), r[:, :-1] - r[:, :-1].mean(axis=1, keepdims=True)
-        b2["lag1_autocorr"][t] = (a * b).sum(axis=1) / np.sqrt((a * a).sum(axis=1) * (b * b).sum(axis=1))
+        b2["lag1_autocorr"][t] = keep((a * b).sum(axis=1) / np.sqrt((a * a).sum(axis=1) * (b * b).sum(axis=1)))
         for f in ("log_realised_vol", "log_realised_vol_20d", "log_mean_abs_return"):
             b3[f][t] = b2[f][t]
         cols = {f: np.full(m, NAN) for f in D.FEATURES["B2"]["discrete"] + D.FEATURES["B3"]["discrete"]}
-        for i in range(m):
+        for i in np.flatnonzero(elig):
             path = panel.states[i, t - D.LOOKBACK:t + 1]
             s = auto.path_summary(path)
             v1, v2 = s["v1"], s["v2"]
@@ -201,7 +315,7 @@ def instrument_experiments(panel, holdout):
             for h in D.EVENT_THRESHOLDS:
                 n_events = auto.event_count(path, DISPLACEMENT, h)
                 cols[f"log_displacement_events_{h}"][i] = float(np.log1p(n_events))
-                days_per_event[h].append(D.LOOKBACK / n_events if n_events else NAN)
+                lookback_per_event[h].append(D.LOOKBACK / n_events if n_events else NAN)
                 if h != D.EVENT_THRESHOLDS[0]:
                     n_dc = auto.event_count(path, DIRECTIONAL, h)
                     cols[f"log_directional_events_{h}"][i] = float(np.log1p(n_dc))
@@ -209,18 +323,25 @@ def instrument_experiments(panel, holdout):
             b2[f][t] = cols[f]
         for f in D.FEATURES["B3"]["discrete"]:
             b3[f][t] = cols[f]
-        fwd = panel.logret[:, t:t + D.HORIZON]
-        future_vol[t] = np.log(fwd.std(axis=1, ddof=1))
-        future_ret[t] = fwd.sum(axis=1)
+        fwd = panel.logret[:, t:t + D.HORIZON]        # NaN if the instrument stops trading
+        future_vol[t] = keep(np.log(fwd.std(axis=1, ddof=1)))
+        future_ret[t] = keep(fwd.sum(axis=1))
+        if panel.has_controls:
+            controls[t] = instrument_controls(panel, t, elig)
     elapsed = time.perf_counter() - t0
-    print(f"\nB2 PATH DECOMPOSITION  ({m} instruments, {len(points)} rebalance dates, "
-          f"lookback {D.LOOKBACK} days; features computed in {elapsed:.0f}s)")
-    evaluate("B2", b2, future_vol, points, D.HORIZON, holdout,
-             {f"log return over the next {D.HORIZON} days": future_ret})
+    print(f"\nB2 PATH DECOMPOSITION  ({min(counts)}-{max(counts)} eligible instruments per date, "
+          f"{len(points)} rebalance dates evaluated, lookback {D.LOOKBACK} days; "
+          f"features computed in {elapsed:.0f}s)")
+    print("   coverage below is the share of all instruments in the panel, eligible or not")
+    controls = controls if panel.has_controls else None
+    out = {"B2": evaluate("B2", b2, future_vol, parts, holdout,
+                          {f"log return over the next {D.HORIZON} days": future_ret}, controls=controls)}
     print(f"\nB3 EVENT TIME  (same instruments, dates and label as B2)")
-    print("   mean calendar days per displacement event in the lookback: "
-          + ", ".join(f"h={h}: {np.nanmean(days_per_event[h]):.2f}" for h in D.EVENT_THRESHOLDS))
-    evaluate("B3", b3, future_vol, points, D.HORIZON, holdout)
+    print(f"   lookback length divided by the number of displacement events in it "
+          f"(trading days of exposure per event, not the time between events): "
+          + ", ".join(f"h={h}: {np.nanmean(lookback_per_event[h]):.2f}" for h in D.EVENT_THRESHOLDS))
+    out["B3"] = evaluate("B3", b3, future_vol, parts, holdout, controls=controls)
+    return out
 
 
 # -- B1 and B4: pair features -------------------------------------------------
@@ -244,34 +365,48 @@ def _residuals(r, mkt):
     return r - r.mean(axis=1, keepdims=True) - np.outer(beta, mc)
 
 
+def _top(values, k):
+    """Indices of the k largest finite values."""
+    x = np.where(np.isfinite(values), values, -np.inf)
+    return set(np.argsort(-x, kind="stable")[:k].tolist())
+
+
 def pair_dependence(panel, pairs, holdout):
-    points = D.rebalance_points(panel.n, D.LOOKBACK, D.PAIR_HORIZON)
-    parts = D.split_points(points, D.PAIR_HORIZON)
+    parts = D.split_points(D.rebalance_points(panel.n, D.LOOKBACK, D.PAIR_HORIZON), D.PAIR_HORIZON)
+    points = used_points(parts, holdout)
     ix, iy = np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])
     # magnitude band fitted on training dates only: the median absolute quantised return
     last_train = parts["train"][-1]
-    train_abs = sorted(abs(v) for row in panel.quant for v in row[:last_train])
-    edge = train_abs[len(train_abs) // 2]
+    have = ~np.isnan(panel.logret[:, :last_train])
+    train_abs = np.sort(np.abs(panel.quant[:, :last_train][have]))
+    edge = int(train_abs[len(train_abs) // 2])
     bands = Bands([Rational(-edge), Rational(0), Rational(edge)])
     feats = {f: {} for f in D.FEATURES["B1"]["baseline"] + D.FEATURES["B1"]["discrete"]}
-    labels, future_agreement = {}, {}
+    labels, future_agreement, controls, counts, ok_pairs = {}, {}, {}, [], {}
     dirs = DIRECTIONS
     t0 = time.perf_counter()
     for t in points:
+        elig = panel.eligible(t, D.LOOKBACK)
+        both_in = elig[ix] & elig[iy]
+        ok_pairs[t] = both_in
+        counts.append(int(both_in.sum()))
+        keep = lambda col: np.where(both_in, col, NAN)
         r = panel.logret[:, t - D.LOOKBACK:t]
-        feats["pearson"][t] = _corr_rows(r[ix], r[iy])
+        feats["pearson"][t] = keep(_corr_rows(r[ix], r[iy]))
         rk = pd.DataFrame(r.T).rank().to_numpy().T
-        feats["spearman"][t] = _corr_rows(rk[ix], rk[iy])
+        feats["spearman"][t] = keep(_corr_rows(rk[ix], rk[iy]))
         res = _residuals(r, panel.market[t - D.LOOKBACK:t])
-        feats["residual_corr"][t] = _corr_rows(res[ix], res[iy])
-        q = [row[t - D.LOOKBACK:t] for row in panel.quant]
-        qa = np.array(q, dtype=np.int64)
-        sym_dir = [[direction(v) for v in row] for row in q]
-        sym_band = [[bands(v) for v in row] for row in q]
+        feats["residual_corr"][t] = keep(_corr_rows(res[ix], res[iy]))
+        qa = panel.quant[:, t - D.LOOKBACK:t]
+        rows = np.flatnonzero(elig)
+        q = {i: [int(v) for v in qa[i]] for i in rows}
+        sym_dir = {i: [direction(v) for v in q[i]] for i in rows}
+        sym_band = {i: [bands(v) for v in q[i]] for i in rows}
         cols = {f: np.full(len(pairs), NAN) for f in D.FEATURES["B1"]["discrete"]}
-        for j, (a, b) in enumerate(pairs):
+        for j in np.flatnonzero(both_in):
+            a, b = pairs[j]
             try:
-                cols["kendall_tau_b"][j] = auto.kendall_counts(qa[a], qa[b]).tau_b().to_float()
+                cols["kendall_tau_b"][j] = auto.kendall_counts(q[a], q[b]).tau_b().to_float()
             except UndefinedError:
                 pass
             try:
@@ -287,48 +422,65 @@ def pair_dependence(panel, pairs, holdout):
                 pass
         for f in cols:
             feats[f][t] = cols[f]
-        fwd = panel.logret[:, t:t + D.PAIR_HORIZON]
-        labels[t] = _corr_rows(fwd[ix], fwd[iy])
+        fwd = panel.logret[:, t:t + D.PAIR_HORIZON]      # NaN if an instrument stops trading
+        labels[t] = keep(_corr_rows(fwd[ix], fwd[iy]))
         s = np.sign(fwd)
         both = (s[ix] != 0) & (s[iy] != 0)
-        future_agreement[t] = (s[ix] * s[iy] * both).sum(axis=1) / np.maximum(both.sum(axis=1), 1)
-    print(f"\nB1 PAIR DEPENDENCE  ({len(pairs)} sampled pairs, {len(points)} rebalance dates, lookback "
-          f"{D.LOOKBACK} days; features computed in {time.perf_counter() - t0:.0f}s)")
+        future_agreement[t] = keep((s[ix] * s[iy] * both).sum(axis=1) / np.maximum(both.sum(axis=1), 1))
+        if panel.has_controls:
+            controls[t] = pair_controls(panel, t, elig, ix, iy)
+    print(f"\nB1 PAIR DEPENDENCE  ({len(pairs)} sampled pairs, {min(counts)}-{max(counts)} eligible per date; "
+          f"{len(points)} rebalance dates evaluated, lookback {D.LOOKBACK} days; "
+          f"features computed in {time.perf_counter() - t0:.0f}s)")
     print(f"   magnitude bands fitted on training dates: edges at 0 and +/-{edge / D.QUANT_SCALE:.6f}")
-    evaluate("B1", feats, labels, points, D.PAIR_HORIZON, holdout,
-             {f"directional agreement over the next {D.PAIR_HORIZON} days": future_agreement},
-             block=D.PAIR_BOOTSTRAP_BLOCK)
+    print("   coverage below is the share of all sampled pairs, eligible or not")
+    out = evaluate("B1", feats, labels, parts, holdout,
+                   {f"directional agreement over the next {D.PAIR_HORIZON} days": future_agreement},
+                   block=D.PAIR_BOOTSTRAP_BLOCK, controls=controls if panel.has_controls else None)
     shown = ["train", "validation"] + (["holdout"] if holdout else [])
-    print(f"\n   pair selection: of the top {int(D.SELECTION_FRACTION * 100)}% of pairs by each feature, "
-          f"the share in the top {int(D.SELECTION_FRACTION * 100)}% by the label")
-    k = max(1, int(len(pairs) * D.SELECTION_FRACTION))
+    pct = int(D.SELECTION_FRACTION * 100)
+    print(f"\n   pair selection: of the top {pct}% of eligible pairs by each feature, the share in the "
+          f"top {pct}% by the label; and turnover, the share of the selected set replaced from one "
+          f"rebalance date to the next (dates {D.STEP} days apart)")
+    out["selection"] = {}
     for kind in ("baseline", "discrete"):
         for f in D.FEATURES["B1"][kind]:
             line = f"   {f:<30}{kind:<10}"
             for p in shown:
-                hits = []
+                hits, turnover, previous = [], [], None
                 for t in parts[p]:
-                    x = np.where(np.isnan(feats[f][t]), -np.inf, feats[f][t])
-                    top_f = set(np.argsort(-x, kind="stable")[:k])
-                    top_y = set(np.argsort(-labels[t], kind="stable")[:k])
+                    usable = np.isfinite(feats[f][t]) & np.isfinite(labels[t])
+                    k = max(1, int(usable.sum() * D.SELECTION_FRACTION))
+                    top_f = _top(np.where(usable, feats[f][t], NAN), k)
+                    top_y = _top(np.where(usable, labels[t], NAN), k)
                     hits.append(len(top_f & top_y) / k)
-                line += f"{p} {_fmt_ci(D.block_bootstrap(hits, block=D.PAIR_BOOTSTRAP_BLOCK))}   "
+                    if previous is not None:
+                        turnover.append(1 - len(top_f & previous) / k)
+                    previous = top_f
+                res = D.block_bootstrap(hits, block=D.PAIR_BOOTSTRAP_BLOCK)
+                line += f"{p} {_fmt_ci(res)} turnover {np.mean(turnover):.2f}   "
+                out["selection"].setdefault(f, {})[p] = {"hit": res, "turnover": float(np.mean(turnover))}
             print(line)
     sys.stdout.flush()
+    return out
 
 
 def relative_geometry(panel, pairs, holdout):
-    points = D.rebalance_points(panel.n, D.LOOKBACK, D.HORIZON)
+    parts = D.split_points(D.rebalance_points(panel.n, D.LOOKBACK, D.HORIZON), D.HORIZON)
+    points = used_points(parts, holdout)
     ix, iy = np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])
     feats = {f: {} for f in D.FEATURES["B4"]["baseline"] + D.FEATURES["B4"]["discrete"]}
-    labels, kept = {}, []
-    logpx = np.concatenate([np.zeros((len(panel.tickers), 1)), panel.logret.cumsum(axis=1)], axis=1)
+    labels, controls, kept = {}, {}, []
+    logpx = np.concatenate([np.zeros((len(panel.tickers), 1)),
+                            np.nan_to_num(panel.logret).cumsum(axis=1)], axis=1)
     t0 = time.perf_counter()
     for t in points:
+        elig = panel.eligible(t, D.LOOKBACK)
+        both_in = elig[ix] & elig[iy]
         r = panel.logret[:, t - D.LOOKBACK:t]
-        corr = _corr_rows(r[ix], r[iy])
+        corr = np.where(both_in, _corr_rows(r[ix], r[iy]), NAN)
         # pair eligibility uses the lookback only
-        chosen = corr >= np.quantile(corr, 1 - D.B4_CORRELATION_FRACTION)
+        chosen = both_in & (corr >= np.nanquantile(corr, 1 - D.B4_CORRELATION_FRACTION))
         kept.append(int(chosen.sum()))
         px, py = logpx[ix, t - D.LOOKBACK:t + 1], logpx[iy, t - D.LOOKBACK:t + 1]
         spread = px - py
@@ -348,7 +500,7 @@ def relative_geometry(panel, pairs, holdout):
             eff = np.abs(rel[:, -1] - rel[:, 0]) / v1
             signs = np.sign(moves)
             rev = np.full(len(pairs), NAN)
-            for j in range(len(pairs)):
+            for j in np.flatnonzero(chosen):
                 nz = signs[j][signs[j] != 0]
                 if len(nz) >= 2:
                     rev[j] = np.count_nonzero(nz[1:] != nz[:-1]) / (len(nz) - 1)
@@ -357,21 +509,97 @@ def relative_geometry(panel, pairs, holdout):
                           ("relative_reversal_rate", rev)):
             col = np.where(np.isfinite(col), col, NAN)
             feats[name][t] = np.where(chosen, col, NAN)
-        fwd = panel.logret[:, t:t + D.HORIZON].sum(axis=1)
+        fwd = panel.logret[:, t:t + D.HORIZON].sum(axis=1)         # NaN if the instrument stops trading
         labels[t] = np.where(chosen, fwd[ix] - fwd[iy], NAN)
+        if panel.has_controls:
+            controls[t] = pair_controls(panel, t, elig, ix, iy)
     print(f"\nB4 RELATIVE GEOMETRY  ({len(pairs)} sampled pairs, of which the top "
-          f"{int(D.B4_CORRELATION_FRACTION * 100)}% by lookback correlation at each date "
-          f"(about {int(np.mean(kept))}); {len(points)} rebalance dates; "
+          f"{int(D.B4_CORRELATION_FRACTION * 100)}% of eligible pairs by lookback correlation at each "
+          f"date ({min(kept)}-{max(kept)}); {len(points)} rebalance dates evaluated; "
           f"features computed in {time.perf_counter() - t0:.0f}s)")
     print("   coverage below is the share of ALL sampled pairs, so it is capped by that selection")
-    evaluate("B4", feats, labels, points, D.HORIZON, holdout)
+    out = evaluate("B4", feats, labels, parts, holdout, controls=controls if panel.has_controls else None)
+    # trading-cost assumption for the one experiment whose label is a return
+    cost = D.COST_BPS_PER_SIDE * 1e-4
+    pct = int(D.SELECTION_FRACTION * 100)
+    print(f"\n   trading illustration: at each date hold the {pct}% of chosen pairs with the largest "
+          f"absolute predicted relative return, long the predicted winner and short the other, equal "
+          f"weight, for {D.HORIZON} days. Cost {D.COST_BPS_PER_SIDE} bp per leg per trade on the change "
+          f"in position between dates (entry at the first date, no exit charge at the last). "
+          f"Basis points per {D.HORIZON}-day period.")
+    out["trading"] = {}
+    for part, preds in out["predictions"].items():
+        dates = sorted(preds)
+        series = {}
+        for which, row in (("baseline", 0), ("with discrete", 1)):
+            gross, net, turn, previous = [], [], [], np.zeros(len(pairs))
+            for t in dates:
+                pred = preds[t][row]
+                k = max(1, int(np.isfinite(pred).sum() * D.SELECTION_FRACTION))
+                top = sorted(_top(np.abs(pred), k))
+                w = np.zeros(len(pairs))
+                w[top] = np.sign(pred[top]) / k
+                g = float(np.nansum(w * labels[t]))
+                traded = float(np.abs(w - previous).sum())         # per leg; two legs per pair
+                gross.append(g); turn.append(traded); net.append(g - 2 * traded * cost)
+                previous = w
+            series[which] = net
+            res = D.block_bootstrap(net)
+            print(f"   {part:<11}{which:<15} gross {np.mean(gross) * 1e4:+7.1f}   position change per date "
+                  f"{np.mean(turn):.2f} of gross pair notional   net {_fmt_ci(res, 1e4, 1)}")
+            out["trading"].setdefault(part, {})[which] = {
+                "gross_bp": float(np.mean(gross) * 1e4), "turnover": float(np.mean(turn)),
+                "net_bp": res}
+        diff = D.block_bootstrap([a - b for a, b in zip(series["with discrete"], series["baseline"])])
+        print(f"   {part:<11}net, with discrete minus baseline: {_fmt_ci(diff, 1e4, 1)}")
+        out["trading"][part]["difference_bp"] = diff
+    sys.stdout.flush()
+    return out
+
+
+def record_holdout_run():
+    """Refuse to evaluate the holdout from uncommitted code, and keep a record."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "discrete"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("cannot evaluate the holdout: not in a git checkout, so the design cannot be tied to a commit")
+    if dirty:
+        sys.exit("cannot evaluate the holdout: commit the discrete tree first (including "
+                 "holdout_runs.log from any earlier run), so the design in force is on record:\n" + dirty)
+    earlier = []
+    if os.path.exists(HOLDOUT_LOG):
+        with open(HOLDOUT_LOG) as fh:
+            earlier = [line for line in fh if line.split()[:1] == [f"v{D.DESIGN_VERSION}"]]
+    with open(HOLDOUT_LOG, "a") as fh:
+        fh.write(f"v{D.DESIGN_VERSION} {datetime.datetime.now().isoformat(timespec='seconds')} "
+                 f"commit {commit}\n")
+    print(f"   holdout evaluation number {len(earlier) + 1} of design version {D.DESIGN_VERSION}, "
+          f"at commit {commit}" + ("" if not earlier else "  (NOT the first: " + "; ".join(
+              line.strip() for line in earlier) + ")"))
+
+
+def _plain(obj):
+    if isinstance(obj, dict):
+        return {str(k): _plain(v) for k, v in obj.items() if k != "predictions"}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    if isinstance(obj, (np.floating, np.integer)):
+        return obj.item()
+    return obj
 
 
 def main(argv):
     holdout = "--holdout" in argv
-    args = [a for a in argv if not a.startswith("--")]
+    json_path = argv[argv.index("--json") + 1] if "--json" in argv else None
+    args = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] != "--json")]
     data_dir = args[0] if args else "discrete/data_sp500"
-    print("TRACK B WALK-FORWARD EXPERIMENTS" + ("  (HOLDOUT EVALUATED)" if holdout else ""))
+    print(f"TRACK B WALK-FORWARD EXPERIMENTS, design version {D.DESIGN_VERSION}"
+          + ("  (HOLDOUT EVALUATED)" if holdout else ""))
+    if holdout:
+        record_holdout_run()
     try:
         panel = Panel(data_dir)
     except ValueError as exc:
@@ -380,9 +608,12 @@ def main(argv):
           f"moving-block bootstrap over rebalance dates, with the Bonferroni-adjusted "
           f"{D.bonferroni_level() * 100:.2f}% interval alongside")
     pairs = sampled_pairs(len(panel.tickers))
-    pair_dependence(panel, pairs, holdout)
-    instrument_experiments(panel, holdout)
-    relative_geometry(panel, pairs, holdout)
+    results = {"B1": pair_dependence(panel, pairs, holdout)}
+    results.update(instrument_experiments(panel, holdout))
+    results["B4"] = relative_geometry(panel, pairs, holdout)
+    if json_path:
+        with open(json_path, "w") as fh:
+            json.dump(_plain(results), fh, indent=1)
 
 
 if __name__ == "__main__":

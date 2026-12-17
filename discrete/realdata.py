@@ -19,6 +19,7 @@ paid is recovered by multiplying by every split factor after the ex-date.
 
 import csv
 import hashlib
+import os
 import subprocess
 from collections import Counter, defaultdict
 from math import isfinite
@@ -27,7 +28,7 @@ from typing import NamedTuple
 from .rational import Rational
 
 QUANTUM = Rational(1, 10000)
-CASH_TYPES = {"Regular Cash", "Special Cash"}
+CASH_TYPES = {"Regular Cash", "Special Cash", "Interim", "Final"}
 SPLIT_TYPES = {"Stock Split"}
 # announcements about the dividend policy, not price events
 NON_EVENT_TYPES = {"Discontinued", "Omitted"}
@@ -40,8 +41,10 @@ class Series(NamedTuple):
     gross: list           # exact adjusted gross return G_t for dates[1:]
     split: list           # split factor s_t for dates[1:] (Rational, usually 1)
     dividend: list        # cash dividend D_t for dates[1:] (Rational, usually 0)
-    action_dates: list    # dates in the window carrying a split or dividend
+    action_dates: list    # dates in the window carrying a split, dividend or vendor factor
     unhandled: list       # (date, type) actions in the window not modelled
+    vendor: list = ()     # price multiplier v_t for dates[1:] from Bloomberg's own factor table
+    compounded: tuple = ()  # dates whose several dividends are compounded rather than summed
 
 
 def _read(path):
@@ -112,11 +115,67 @@ def load_actions(path):
     return out
 
 
-def build_series(ticker, dates, units, actions):
-    """Exact adjusted gross returns for one instrument."""
+class Factor(NamedTuple):
+    date: str
+    multiplier: Rational    # adjusted prior close = prior close * multiplier
+    share_change: bool      # a change in share count (split, stock dividend), not a distribution
+
+
+def load_factors(path):
+    """ticker -> list of ``Factor`` from Bloomberg's adjustment-factor table
+    (EQY_DVD_ADJUST_FACT). Operator 1 rows divide the prior close by the
+    printed factor, operator 2 rows multiply it. Flag 3 marks a change in the
+    number of shares; flag 1 a distribution such as a spin-off. A missing file
+    gives an empty table."""
+    out = defaultdict(list)
+    if not os.path.exists(path):
+        return out
+    for row in _read(path):
+        factor = Rational.from_decimal_str(row["factor"])
+        if factor <= 0:
+            raise ValueError(f"non-positive adjustment factor for {row['ticker']} {row['date']}")
+        operator, flag = row["operator"], row["flag"]
+        if operator not in ("1", "2"):
+            raise ValueError(f"unknown adjustment operator {operator!r} for {row['ticker']}")
+        multiplier = Rational(1) / factor if operator == "1" else factor
+        out[row["ticker"]].append(Factor(row["date"], multiplier, flag == "3"))
+    return out
+
+
+def build_series(ticker, dates, units, actions, factors=(), compound=()):
+    """Exact adjusted gross returns for one instrument, in Bloomberg's
+    back-adjustment convention:
+
+        G_t = s_t * P_t / ((P_{t-1} - D_t) * v_t)
+
+    s_t is the split factor, D_t the cash dividend going ex on t and v_t a
+    vendor multiplier.
+
+    When several cash dividends share an ex-date, Bloomberg's adjusted series
+    is sometimes consistent with their sum, D_t = sum D_i, and sometimes with
+    one adjustment factor per payment, P - D_t = P * prod (1 - D_i / P). The
+    data does not say which applies. The sum is the default; dates listed in
+    ``compound`` use the product. ``load_universe`` picks, per such date, the
+    form that reconciles with the adjusted series, and records the choice.
+
+    Splits and cash dividends are rebuilt exactly from the split ratio and
+    the cash amount. An action of any other kind (a spin-off, a split-off, a
+    rights issue, a stock dividend) has no exact description in the data; on
+    such a date the return uses Bloomberg's own printed adjustment factor from
+    ``factors`` and the date is recorded in ``vendor``. That factor is a
+    rounded decimal, so those returns are exact functions of a rounded input.
+
+    A reported dividend is restated for every later change in share count:
+    modelled splits, and vendor share-change factors on other dates.
+    """
     first, last = dates[0], dates[-1]
-    all_splits = [(d, amt) for d, typ, amt in actions if typ in SPLIT_TYPES]
-    splits, dividends, unhandled = {}, {}, []
+    factors = [f if isinstance(f, Factor) else Factor(*f) for f in factors]
+    split_dates = {d for d, typ, _ in actions if typ in SPLIT_TYPES}
+    # (date, shares-per-old-share) for every change in share count
+    share_changes = [(d, amt) for d, typ, amt in actions if typ in SPLIT_TYPES]
+    share_changes += [(f.date, Rational(1) / f.multiplier) for f in factors
+                      if f.share_change and f.date not in split_dates]
+    splits, dividends, unhandled, other_types = {}, defaultdict(list), [], set()
     for ex_date, typ, amount in actions:
         if not (first < ex_date <= last):
             continue
@@ -124,12 +183,13 @@ def build_series(ticker, dates, units, actions):
             splits[ex_date] = splits.get(ex_date, Rational(1)) * amount
         elif typ in CASH_TYPES:
             paid = amount
-            for split_date, factor in all_splits:
-                if split_date > ex_date:
+            for change_date, factor in share_changes:
+                if change_date > ex_date:
                     paid = paid * factor
-            dividends[ex_date] = dividends.get(ex_date, Rational(0)) + paid
+            dividends[ex_date].append(paid)
         elif typ not in NON_EVENT_TYPES:
             unhandled.append((ex_date, typ))
+            other_types.add(typ)
     known = set(dates)
     for ex_date in list(splits) + list(dividends):
         if ex_date not in known:
@@ -138,22 +198,53 @@ def build_series(ticker, dates, units, actions):
         # whether the dividend is quoted per pre- or post-split share on a
         # shared ex-date is not established; do not guess
         unhandled.append((ex_date, "split and cash dividend on the same ex-date"))
-    gross, split, dividend = [], [], []
+    # Bloomberg's own factor: every distribution row, and share-change rows on
+    # dates that are not already an exactly modelled split
+    vendor = {}
+    for f in factors:
+        if first < f.date <= last and not (f.share_change and f.date in splits):
+            vendor[f.date] = vendor.get(f.date, Rational(1)) * f.multiplier
+    for day in vendor:
+        if day not in known:
+            unhandled.append((day, "vendor factor date is not a trading day in the series"))
+        if day in dividends:
+            unhandled.append((day, "vendor factor and cash dividend on the same date"))
+    # an unmodelled action is covered if the vendor table has a factor for its date
+    unhandled = [(d, why) for d, why in unhandled if not (d in vendor and why in other_types)]
+    gross, split, dividend, multipliers = [], [], [], []
     for i in range(1, len(dates)):
         prev = QUANTUM * units[i - 1]
         cur = QUANTUM * units[i]
         s = splits.get(dates[i], Rational(1))
-        d = dividends.get(dates[i], Rational(0))
-        if prev - d <= 0:
+        paid = dividends.get(dates[i], ())
+        if dates[i] in compound and len(paid) > 1:
+            keep = Rational(1)                   # prod (1 - D_i / prev)
+            for d in paid:
+                keep = keep * (prev - d) / prev
+            d = prev * (1 - keep)                # the single dividend with the same effect
+        else:
+            d = sum(paid, Rational(0))
+        if prev - d <= 0 or any(x >= prev for x in paid):
             raise ValueError(
                 f"{ticker} {dates[i]}: dividend {d} is not below the prior close {prev}; "
                 "the multiplicative adjustment is undefined"
             )
-        gross.append(s * cur / (prev - d))
+        v = vendor.get(dates[i], Rational(1))
+        gross.append(s * cur / ((prev - d) * v))
         split.append(s)
         dividend.append(d)
-    action_dates = sorted(set(splits) | set(dividends))
-    return Series(ticker, dates, units, gross, split, dividend, action_dates, sorted(unhandled))
+        multipliers.append(v)
+    action_dates = sorted(set(splits) | set(dividends) | (set(vendor) & known))
+    used = tuple(sorted(d for d in compound if len(dividends.get(d, ())) > 1))
+    return Series(ticker, dates, units, gross, split, dividend, action_dates, sorted(unhandled),
+                  multipliers, used)
+
+
+def multi_dividend_dates(actions, dates):
+    """Dates in the series carrying more than one cash dividend."""
+    count = Counter(d for d, typ, _ in actions if typ in CASH_TYPES)
+    known = set(dates[1:])
+    return {d for d, n in count.items() if n > 1 and d in known}
 
 
 FACTOR_ALLOWANCE = Rational(1, 2 * 10**6)
@@ -205,12 +296,20 @@ def load_universe(data_dir):
     unadjusted = load_unadjusted(f"{data_dir}/unadjusted.csv")
     adjusted = load_adjusted(f"{data_dir}/adjusted.csv")
     actions = load_actions(f"{data_dir}/actions.csv")
+    factors = load_factors(f"{data_dir}/factors.csv")
     universe, failures = {}, {}
     for ticker in sorted(unadjusted):
         dates, units = unadjusted[ticker]
-        s = build_series(ticker, dates, units, actions.get(ticker, []))
-        universe[ticker] = s
+        mine, fac = actions.get(ticker, []), factors.get(ticker, ())
+        s = build_series(ticker, dates, units, mine, fac)
         bad = validate(s, adjusted.get(ticker, {}))
+        # several dividends on one ex-date: if the sum does not reconcile, try
+        # one adjustment factor per payment on exactly those dates
+        retry = {d for d, _, _ in bad} & multi_dividend_dates(mine, dates)
+        if retry:
+            s = build_series(ticker, dates, units, mine, fac, compound=retry)
+            bad = validate(s, adjusted.get(ticker, {}))
+        universe[ticker] = s
         if bad or s.unhandled:
             failures[ticker] = (bad, s.unhandled)
     return universe, failures
@@ -239,6 +338,70 @@ def aligned_universe(data_dir):
     return series, list(reference), failures, partial
 
 
+class Panel(NamedTuple):
+    """An unbalanced, point-in-time panel on one reference calendar."""
+    dates: list          # the reference calendar
+    series: dict         # ticker -> Series, validated; its dates are a contiguous slice of ``dates``
+    start: dict          # ticker -> index in ``dates`` of the instrument's first close
+    snapshots: list      # index-membership snapshot dates
+    membership: dict     # ticker -> (first snapshot it is in, last snapshot it is in)
+    excluded: dict       # ticker -> reason it is not in ``series``
+
+    def available(self, ticker, lo, hi):
+        """True if the instrument has closes on every calendar date index in [lo, hi]."""
+        a = self.start[ticker]
+        return a <= lo and hi <= a + len(self.series[ticker].dates) - 1
+
+    def member(self, ticker, day):
+        """Index membership as known on ``day``: membership at the latest
+        snapshot on or before it. False before the first snapshot."""
+        known = [s for s in self.snapshots if s <= day]
+        if not known or ticker not in self.membership:
+            return False
+        first, last = self.membership[ticker]
+        return first <= known[-1] <= last
+
+
+def point_in_time_panel(data_dir):
+    """Every validated instrument with its own history, plus what was known
+    about index membership at each date.
+
+    Unlike ``aligned_universe`` this does not require a full history, so
+    instruments that joined, left or stopped trading during the sample are
+    kept for the dates they have. An instrument is left out only if its
+    returns do not validate, or its dates are not a gap-free slice of the
+    reference calendar (the union of all instruments' dates).
+
+    Membership comes from ``universe.csv`` (first and last snapshot each
+    instrument appears in, and how many). Snapshots are annual, so membership
+    is known with up to a year's delay; an instrument whose snapshot count
+    shows it left and re-joined is treated as a member throughout that span.
+    """
+    universe, failures = load_universe(data_dir)
+    calendar = sorted({d for s in universe.values() for d in s.dates})
+    position = {d: i for i, d in enumerate(calendar)}
+    series, start, excluded = {}, {}, {}
+    for ticker, s in universe.items():
+        if ticker in failures:
+            excluded[ticker] = "returns do not reconcile with the adjusted series"
+            continue
+        a = position[s.dates[0]]
+        if calendar[a:a + len(s.dates)] != s.dates:
+            excluded[ticker] = "dates are not a gap-free slice of the calendar"
+            continue
+        if len(s.dates) < 2:
+            excluded[ticker] = "fewer than two closes"
+            continue
+        series[ticker], start[ticker] = s, a
+    membership, snapshots = {}, set()
+    path = f"{data_dir}/universe.csv"
+    if os.path.exists(path):
+        for row in _read(path):
+            membership[row["ticker"]] = (row["first_seen"], row["last_seen"])
+            snapshots.update((row["first_seen"], row["last_seen"]))
+    return Panel(calendar, series, start, sorted(snapshots), membership, excluded)
+
+
 def factor_rounding_days(data_dir):
     """Count of returns that reconcile with Bloomberg only after allowing for
     its rounded adjustment factor (see ``validate``)."""
@@ -258,13 +421,15 @@ def unconfirmed_actions(data_dir):
     unadjusted = load_unadjusted(f"{data_dir}/unadjusted.csv")
     adjusted = load_adjusted(f"{data_dir}/adjusted.csv")
     actions = load_actions(f"{data_dir}/actions.csv")
+    factors = load_factors(f"{data_dir}/factors.csv")
     total, weak = 0, []
     for ticker in sorted(unadjusted):
         dates, units = unadjusted[ticker]
-        mine = actions.get(ticker, [])
-        for ex_date in build_series(ticker, dates, units, mine).action_dates:
+        mine, fac = actions.get(ticker, []), factors.get(ticker, [])
+        for ex_date in build_series(ticker, dates, units, mine, fac).action_dates:
             total += 1
-            without = build_series(ticker, dates, units, [a for a in mine if a[0] != ex_date])
+            without = build_series(ticker, dates, units, [a for a in mine if a[0] != ex_date],
+                                   [f for f in fac if f.date != ex_date])
             flagged = {d for d, _, _ in validate(without, adjusted.get(ticker, {}))}
             if ex_date not in flagged:
                 weak.append((ticker, ex_date))
@@ -274,7 +439,9 @@ def unconfirmed_actions(data_dir):
 def manifest(data_dir):
     """What a run was computed from: input file hashes and the code commit."""
     lines = []
-    for name in ("unadjusted.csv", "adjusted.csv", "actions.csv"):
+    for name in ("unadjusted.csv", "adjusted.csv", "actions.csv", "factors.csv"):
+        if not os.path.exists(f"{data_dir}/{name}"):
+            continue
         with open(f"{data_dir}/{name}", "rb") as fh:
             lines.append(f"{name} sha256 {hashlib.sha256(fh.read()).hexdigest()[:16]}")
     try:

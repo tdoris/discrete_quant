@@ -5,6 +5,7 @@ import unittest
 
 from discrete import Moments, Rational, StrictTypeError, common_denominator
 from discrete.moments import RationalMoments
+from discrete.realdata import Factor, load_factors, multi_dividend_dates, point_in_time_panel  # noqa: E402
 from discrete.realdata import (
     AdjustedQuote, aligned_universe, build_series, load_adjusted, load_universe,
     unconfirmed_actions, validate,
@@ -236,6 +237,118 @@ class ValidationAndLoadingTests(unittest.TestCase):
             self.assertEqual(sorted(series_), ["A", "B"])   # D is never paired by position
             self.assertEqual(partial, ["C", "D"])
             self.assertEqual(failed, {})
+
+
+class CorporateActionModelTests(unittest.TestCase):
+    DATES = ["2024-01-01", "2024-01-02", "2024-01-03"]
+
+    def series(self, actions, factors=(), compound=(), units=(1000000, 990000, 995000)):
+        return build_series("X", self.DATES, list(units), actions, factors, compound)
+
+    def test_two_dividends_on_one_date_sum_by_default_and_compound_on_request(self):
+        acts = [("2024-01-02", "Regular Cash", R(1)), ("2024-01-02", "Special Cash", R(4))]
+        summed = self.series(acts)
+        self.assertEqual(summed.gross[0], R(99) / (R(100) - 5))
+        self.assertEqual(summed.compounded, ())
+        comp = self.series(acts, compound={"2024-01-02"})
+        self.assertEqual(comp.gross[0], R(99) / (R(100) * R(99, 100) * R(96, 100)))
+        self.assertEqual(comp.dividend[0], R(100) - R(100) * R(99, 100) * R(96, 100))
+        self.assertEqual(comp.compounded, ("2024-01-02",))
+        self.assertNotEqual(summed.gross[0], comp.gross[0])
+        # a single dividend is the same under either form
+        one = [("2024-01-02", "Regular Cash", R(1))]
+        self.assertEqual(self.series(one).gross, self.series(one, compound={"2024-01-02"}).gross)
+        # two equal payments are two payments
+        twice = [("2024-01-02", "Regular Cash", R(1)), ("2024-01-02", "Regular Cash", R(1))]
+        self.assertEqual(self.series(twice).dividend[0], R(2))
+        self.assertEqual(multi_dividend_dates(twice, self.DATES), {"2024-01-02"})
+        self.assertEqual(multi_dividend_dates(one, self.DATES), set())
+
+    def test_interim_and_final_are_cash(self):
+        s = self.series([("2024-01-02", "Interim", R(1)), ("2024-01-03", "Final", R(2))])
+        self.assertEqual(s.unhandled, [])
+        self.assertEqual(s.dividend, [R(1), R(2)])
+
+    def test_vendor_factor_covers_an_unmodelled_action(self):
+        spin = [("2024-01-02", "Spinoff", None)]
+        self.assertEqual(self.series(spin).unhandled, [("2024-01-02", "Spinoff")])
+        f = [Factor("2024-01-02", R(4, 5), False)]
+        s = self.series(spin, f, units=(1000000, 800000, 800000))
+        self.assertEqual(s.unhandled, [])
+        self.assertEqual(s.gross, [R(1), R(1)])              # 80 after a 0.8 factor on 100: unchanged
+        self.assertEqual(s.vendor, [R(4, 5), R(1)])
+        self.assertEqual(s.action_dates, ["2024-01-02"])
+        # a factor with no action record still applies
+        self.assertEqual(self.series([], f, units=(1000000, 800000, 800000)).gross[0], R(1))
+
+    def test_share_change_factors(self):
+        # a share-change factor on a modelled split date is the same event: not applied twice
+        split = [("2024-01-02", "Stock Split", R(2))]
+        dup = [Factor("2024-01-02", R(1, 2), True)]
+        a = self.series(split, units=(1000000, 500000, 500000))
+        b = self.series(split, dup, units=(1000000, 500000, 500000))
+        self.assertEqual(a.gross, b.gross)
+        self.assertEqual(b.vendor, [R(1), R(1)])
+        # a spin-off on the same date as a split is a separate event and does apply
+        both = dup + [Factor("2024-01-02", R(9, 10), False)]
+        c = self.series(split, both, units=(1000000, 450000, 450000))
+        self.assertEqual(c.gross[0], R(1))
+        # a stock dividend known only from the factor table still restates earlier dividends
+        acts = [("2024-01-02", "Regular Cash", R(1))]
+        later = [Factor("2024-01-03", R(2, 3), True)]            # 3-for-2 on the next day
+        d = self.series(acts, later, units=(1000000, 985000, 660000))
+        self.assertEqual(d.dividend[0], R(3, 2))                 # reported per new share
+        self.assertEqual(d.vendor[1], R(2, 3))
+
+    def test_unresolvable_combinations_are_flagged(self):
+        acts = [("2024-01-02", "Regular Cash", R(1))]
+        s = self.series(acts, [Factor("2024-01-02", R(9, 10), False)])
+        self.assertIn(("2024-01-02", "vendor factor and cash dividend on the same date"), s.unhandled)
+        t = self.series([], [Factor("2024-01-06", R(9, 10), False)])
+        self.assertEqual(t.unhandled, [])                        # outside the series: ignored
+        with self.assertRaises(ValueError):
+            self.series([("2024-01-02", "Regular Cash", R(60)), ("2024-01-02", "Special Cash", R(50))])
+
+    def test_factor_file_and_point_in_time_panel(self):
+        with tempfile.TemporaryDirectory() as d:
+            full = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+            cal = {"A": full, "B": full[1:], "C": [full[0], full[2], full[3]], "D": full[:2]}
+            rows = ["ticker,date,close"]
+            adj = ["ticker,date,close"]
+            for t, dates in cal.items():
+                rows += [f"{t},{day},{100 + i}.0000" for i, day in enumerate(dates)]
+                adj += [f"{t},{day},{100 + i}.0001" for i, day in enumerate(dates)]
+            def w(name, text):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write(text)
+            w("unadjusted.csv", "\n".join(rows) + "\n")
+            w("adjusted.csv", "\n".join(adj) + "\n")
+            w("actions.csv", '"ticker","ex_date","type","amount"\n')
+            w("factors.csv", '"ticker","date","factor","operator","flag"\n'
+                             '"A","2020-05-05","2",1,3\n"A","2021-05-05","0.9",2,1\n')
+            w("universe.csv", '"ticker","first_seen","last_seen","snapshots"\n'
+                              '"A","2024-01-01","2024-01-03",2\n"B","2024-01-03","2024-01-03",1\n'
+                              '"D","2024-01-01","2024-01-01",1\n')
+            f = load_factors(os.path.join(d, "factors.csv"))["A"]
+            self.assertEqual(f, [Factor("2020-05-05", R(1, 2), True), Factor("2021-05-05", R(9, 10), False)])
+            self.assertEqual(load_factors(os.path.join(d, "missing.csv")), {})
+            panel = point_in_time_panel(d)
+            self.assertEqual(panel.dates, full)
+            self.assertEqual(sorted(panel.series), ["A", "B", "D"])
+            self.assertIn("gap-free", panel.excluded["C"])
+            self.assertEqual((panel.start["A"], panel.start["B"], panel.start["D"]), (0, 1, 0))
+            self.assertTrue(panel.available("A", 0, 3))
+            self.assertFalse(panel.available("B", 0, 2))
+            self.assertTrue(panel.available("B", 1, 3))
+            self.assertFalse(panel.available("D", 0, 2))          # stopped trading
+            self.assertEqual(panel.snapshots, ["2024-01-01", "2024-01-03"])
+            self.assertTrue(panel.member("A", "2024-01-02"))
+            self.assertFalse(panel.member("B", "2024-01-02"))     # not yet known to be a member
+            self.assertTrue(panel.member("B", "2024-01-03"))
+            self.assertTrue(panel.member("D", "2024-01-02"))      # last known snapshot still lists it
+            self.assertFalse(panel.member("D", "2024-01-04"))
+            self.assertFalse(panel.member("A", "2023-12-31"))
+            self.assertFalse(panel.member("Z", "2024-01-02"))
 
 
 if __name__ == "__main__":
