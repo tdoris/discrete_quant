@@ -24,6 +24,7 @@ from .ladder import (
 from .moments import (
     BitBounds,
     Moments,
+    RationalMoments,
     RollingMoments,
     compare_correlation,
     compare_correlations,
@@ -44,7 +45,7 @@ from .returns import (
 
 __all__ = [
     "BitBounds", "DiscreteError", "Ladder", "LadderVersionError", "Moments",
-    "Money", "OffLadderError", "Ordering", "RadicalRatio", "Rational",
+    "Money", "OffLadderError", "Ordering", "RadicalRatio", "Rational", "RationalMoments",
     "RollingMoments", "ScaleMismatchError", "ScaledInt", "StrictTypeError",
     "TickState", "UndefinedError", "UnitMismatchError", "compare_correlation",
     "compare_correlations", "compare_rational", "correlation_above",

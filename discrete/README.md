@@ -14,7 +14,12 @@ clarity rather than speed.
 | `money.py` | `Money`: integer units of a declared quantum and currency | §2 |
 | `ladder.py` | `Ladder`, `TickState`, `encode_price`, `decode_price`, tick and monetary distance | §2 |
 | `returns.py` | `gross_return`, `net_return`, `ScaledInt`, `quantise_return`, `log_bin`, `log_state` | §3 |
-| `moments.py` | `Moments`, `RollingMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds` | §4, §13 |
+| `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds` | §4, §13 |
+| `baselines.py` | Float64 opponents: naive, corrected two-pass, Welford, Chan–Golub–LeVeque pairwise. Outside the strict core. | §4, §11 A1 |
+| `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
+
+The specification is in `reference/` (original `.docx` and a plain-text
+conversion).
 
 ## Rules of the core
 
@@ -53,8 +58,17 @@ The suite covers the §13 property list for this layer, using
 `fractions.Fraction` as an independent oracle and the document's worked
 examples as fixtures.
 
+## A1 parity report
+
+```
+python3 -m discrete.parity
+```
+
+Prints float64-versus-exact error on identical integer inputs, float64 and
+quantised returns against exact rational returns, and runtime. Synthetic data
+only so far.
+
 ## Not yet built
 
-Stable float64 baselines and the A1 parity report, the portfolio Gram matrix
-and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
+A1 parity on real daily data, the portfolio Gram matrix and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
 event clocks (§6–7), and the effective-dated rules registry.

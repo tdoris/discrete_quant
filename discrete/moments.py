@@ -268,3 +268,88 @@ def moment_bit_bounds(n, max_abs):
         numerators=(n * nm2).bit_length(),
         predicate=((n * nm2) ** 2).bit_length(),
     )
+
+
+class RationalMoments:
+    """Exact moments of two aligned series of ``Rational`` observations.
+
+    The un-quantised reference: same algebra as ``Moments`` with rational
+    sums. Denominators grow with the number of distinct observation
+    denominators, so this is an oracle for measuring quantisation error, not a
+    production accumulator.
+    """
+
+    __slots__ = ("n", "sx", "sy", "qx", "qy", "qxy")
+
+    def __init__(self):
+        self.n = 0
+        self.sx = self.sy = self.qx = self.qy = self.qxy = Rational(0)
+
+    @classmethod
+    def from_pairs(cls, xs, ys):
+        xs, ys = list(xs), list(ys)
+        if len(xs) != len(ys):
+            raise ValueError("series must be aligned (same length)")
+        m = cls()
+        for x, y in zip(xs, ys):
+            m.update(x, y)
+        return m
+
+    def update(self, x, y):
+        if not isinstance(x, Rational) or not isinstance(y, Rational):
+            raise StrictTypeError("RationalMoments observations must be Rational")
+        self.n += 1
+        self.sx += x
+        self.sy += y
+        self.qx += x * x
+        self.qy += y * y
+        self.qxy += x * y
+
+    @property
+    def A(self):
+        return self.qx * self.n - self.sx * self.sx
+
+    @property
+    def B(self):
+        return self.qy * self.n - self.sy * self.sy
+
+    @property
+    def C(self):
+        return self.qxy * self.n - self.sx * self.sy
+
+    def _need(self, n_min, what):
+        if self.n < n_min:
+            raise UndefinedError(f"{what} requires n >= {n_min}, have n = {self.n}")
+
+    def mean_x(self):
+        self._need(1, "mean")
+        return self.sx / self.n
+
+    def mean_y(self):
+        self._need(1, "mean")
+        return self.sy / self.n
+
+    def variance_x(self):
+        self._need(2, "sample variance")
+        return self.A / (self.n * (self.n - 1))
+
+    def variance_y(self):
+        self._need(2, "sample variance")
+        return self.B / (self.n * (self.n - 1))
+
+    def covariance(self):
+        self._need(2, "sample covariance")
+        return self.C / (self.n * (self.n - 1))
+
+    def volatility_x(self):
+        return RadicalRatio.sqrt_of(self.variance_x())
+
+    def volatility_y(self):
+        return RadicalRatio.sqrt_of(self.variance_y())
+
+    def correlation(self):
+        self._need(2, "correlation")
+        a, b, c = self.A, self.B, self.C
+        if a == 0 or b == 0:
+            raise UndefinedError("correlation is undefined for a zero-variance series")
+        return RadicalRatio(c.sign, c * c / (a * b))
