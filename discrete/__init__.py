@@ -34,6 +34,22 @@ from .moments import (
 from .money import Money
 from .radical import RadicalRatio
 from .rational import Ordering, Rational, compare_rational, div_round_half_even
+from .risk import (
+    GramAccumulator,
+    OlsResult,
+    PsdResult,
+    compare_portfolio_variance,
+    diagonal_target,
+    historical_es,
+    historical_var,
+    ols,
+    psd_check,
+    quadratic_form,
+    scenario_pnl,
+    shrink,
+    solve_exact,
+    volatility_within_budget,
+)
 from .returns import (
     ScaledInt,
     common_denominator,
@@ -45,6 +61,10 @@ from .returns import (
 )
 
 __all__ = [
+    "GramAccumulator", "OlsResult", "PsdResult", "compare_portfolio_variance",
+    "diagonal_target", "historical_es", "historical_var", "ols", "psd_check",
+    "quadratic_form", "scenario_pnl", "shrink", "solve_exact",
+    "volatility_within_budget",
     "BitBounds", "DiscreteError", "Ladder", "LadderVersionError", "Moments",
     "Money", "OffLadderError", "Ordering", "RadicalRatio", "Rational", "RationalMoments",
     "RollingMoments", "ScaleMismatchError", "ScaledInt", "StrictTypeError",
