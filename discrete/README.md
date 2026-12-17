@@ -24,6 +24,7 @@ clarity rather than speed.
 | `paths.py` | `PathStats` (total and quadratic variation, efficiency, reversals, jump histogram, drawdown, dwell), tick, money and log coordinates | §6 |
 | `clocks.py` | Displacement, virtual-crossing and directional-change clocks, `event_stream`, `event_spectrum`, `JointDisplacementClock` | §7 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
+| `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
 | `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
 
 The specification is in `reference/` (original `.docx` and a plain-text
@@ -79,14 +80,25 @@ moves under reordering and repartitioning, and runtime, on synthetic data.
 For real daily data:
 
 ```
-Rscript discrete/tools/fetch_daily.R                 # needs streamline and Bloomberg
+# needs streamline and Bloomberg; arguments: index, output directory, start, end
+Rscript discrete/tools/fetch_daily.R "SPX Index" discrete/data_sp500
 uv venv discrete/.venv --python 3.12
 uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
-discrete/.venv/bin/python -m discrete.real_parity
-discrete/.venv/bin/python -m discrete.real_risk      # several minutes
+discrete/.venv/bin/python -m discrete.real_parity discrete/data_sp500 5000 5000
+discrete/.venv/bin/python -m discrete.real_paths  discrete/data_sp500
+discrete/.venv/bin/python -m discrete.real_risk   discrete/data_sp500   # long
 ```
 
-The fetch writes CSVs to `discrete/data/`, which is git-ignored: market data
+The universe is point-in-time: every member of the index at each year start in
+the window and at the end date. The studies then use a balanced panel, the
+instruments that pass validation and share the full calendar. Instruments with
+a shorter history, or whose returns do not reconcile with Bloomberg's adjusted
+series (spin-offs and other unmodelled actions), are counted and left out.
+The two numbers after the directory in `real_parity` are how many randomly
+sampled pairs to use for the full sample and for the 60-day windows; omit them
+for every pair.
+
+The fetch writes CSVs to its output directory, which is git-ignored: market data
 stays out of the repository. numpy and pandas are needed only for the
 research baselines; the core and its tests use the standard library alone.
 

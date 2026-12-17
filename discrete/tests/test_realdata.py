@@ -208,27 +208,34 @@ class ValidationAndLoadingTests(unittest.TestCase):
             self.assertEqual(unconfirmed_actions(d), (1, [("A", "2024-01-02")]))
             self._write(d, "adjusted.csv", "ticker,date,close\n"
                         "A,2024-01-01,99.5\nA,2024-01-02,99.5\nB,2024-01-01,50.25\nB,2024-01-02,51.25\n")
-            series_, dates, failed = aligned_universe(d)
-            self.assertEqual((sorted(series_), dates, sorted(failed)),
-                             (["A"], ["2024-01-01", "2024-01-02"], ["B"]))
+            series_, dates, failed, partial = aligned_universe(d)
+            self.assertEqual((sorted(series_), dates, sorted(failed), partial),
+                             (["A"], ["2024-01-01", "2024-01-02"], ["B"], []))
             self._write(d, "unadjusted.csv", "ticker,date,close\nA,2024-01-01,100.00005\n")
             with self.assertRaises(ValueError):
                 load_universe(d)
 
-    def test_instruments_on_different_calendars_are_refused(self):
+    def test_panel_keeps_only_instruments_on_the_reference_calendar(self):
         with tempfile.TemporaryDirectory() as d:
-            self._write(d, "unadjusted.csv", "ticker,date,close\n"
-                        "A,2024-01-01,100.0000\nA,2024-01-02,101.0000\nA,2024-01-03,99.0000\n"
-                        "B,2024-01-01,100.0000\nB,2024-01-03,99.0000\nB,2024-01-04,101.0000\n")
-            self._write(d, "adjusted.csv", "ticker,date,close\n"
-                        "A,2024-01-01,100\nA,2024-01-02,101\nA,2024-01-03,99\n"
-                        "B,2024-01-01,100\nB,2024-01-03,99\nB,2024-01-04,101\n")
+            rows = ["ticker,date,close"]
+            full = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+            calendars = {"A": full, "B": full, "C": full[:3],                # C stops early
+                         "D": [full[0], full[1], full[3], "2024-01-05"]}     # same length, other dates
+            for t, dates in calendars.items():
+                rows += [f"{t},{day},{100 + i}.0000" for i, day in enumerate(dates)]
+            self._write(d, "unadjusted.csv", "\n".join(rows) + "\n")
+            self._write(d, "adjusted.csv", "\n".join(
+                ["ticker,date,close"] + [f"{t},{day},{100 + i}.0001"
+                                         for t, dates in calendars.items()
+                                         for i, day in enumerate(dates)]) + "\n")
             self._write(d, "actions.csv", '"ticker","ex_date","type","amount"\n')
             universe, failures = load_universe(d)
-            self.assertEqual(failures, {})          # each validates on its own
-            self.assertEqual(len(universe["A"].gross), len(universe["B"].gross))
-            with self.assertRaises(ValueError):
-                aligned_universe(d)
+            self.assertEqual(len(universe["A"].gross), len(universe["D"].gross))
+            series_, dates, failed, partial = aligned_universe(d)
+            self.assertEqual(dates, full)
+            self.assertEqual(sorted(series_), ["A", "B"])   # D is never paired by position
+            self.assertEqual(partial, ["C", "D"])
+            self.assertEqual(failed, {})
 
 
 if __name__ == "__main__":

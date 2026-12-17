@@ -20,7 +20,7 @@ paid is recovered by multiplying by every split factor after the ex-date.
 import csv
 import hashlib
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import isfinite
 from typing import NamedTuple
 
@@ -217,22 +217,26 @@ def load_universe(data_dir):
 
 
 def aligned_universe(data_dir):
-    """Validated instruments on one common calendar.
+    """Validated instruments on one common calendar: a balanced panel.
 
-    Returns (series by ticker, shared date list, failures). Instruments that
-    fail validation are left out and reported; if the remaining instruments do
-    not share exactly the same dates, raises, because every statistic here
-    pairs observations by position.
+    Every statistic in the studies pairs observations by position, so the
+    panel is restricted to instruments whose dates are exactly the reference
+    calendar, which is the most common complete date list among validated
+    instruments. Nothing is forward-filled or paired across different dates.
+
+    Returns (series by ticker, shared date list, validation failures,
+    tickers left out for a different calendar).
     """
     universe, failures = load_universe(data_dir)
-    series = {t: s for t, s in universe.items() if t not in failures}
-    if not series:
+    valid = {t: s for t, s in universe.items() if t not in failures}
+    if not valid:
         raise ValueError("no instrument passed validation")
-    dates = next(iter(series.values())).dates
-    misaligned = sorted(t for t, s in series.items() if s.dates != dates)
-    if misaligned:
-        raise ValueError(f"instruments are not on a common calendar: {misaligned[:10]}")
-    return series, dates, failures
+    calendars = Counter(tuple(s.dates) for s in valid.values())
+    longest = max(len(c) for c in calendars)
+    reference = max((c for c in calendars if len(c) == longest), key=lambda c: (calendars[c], c))
+    series = {t: s for t, s in valid.items() if tuple(s.dates) == reference}
+    partial = sorted(t for t in valid if t not in series)
+    return series, list(reference), failures, partial
 
 
 def factor_rounding_days(data_dir):
@@ -282,3 +286,15 @@ def manifest(data_dir):
     except (OSError, subprocess.CalledProcessError):
         lines.append("code commit unknown")
     return "; ".join(lines)
+
+
+def failure_summary(failures):
+    """Counts of validation failures by reason, for reporting."""
+    reasons = Counter()
+    for bad, unhandled in failures.values():
+        if unhandled:
+            for _, why in unhandled:
+                reasons[why if " " in why and not why[0].isupper() else f"unmodelled action: {why}"] += 1
+        if bad:
+            reasons["return does not reconcile with the adjusted series"] += 1
+    return dict(reasons.most_common())

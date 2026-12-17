@@ -22,6 +22,7 @@ Run from the repository root, after ``Rscript discrete/tools/fetch_daily.R``:
     discrete/.venv/bin/python -m discrete.real_parity
 """
 
+import random
 import sys
 import time
 from fractions import Fraction
@@ -53,14 +54,13 @@ TOP_N = 50
 class ExactStats:
     """Exact pair moments with certified brackets for reporting."""
 
-    def __init__(self, ints, scales):
+    def __init__(self, ints, scales, pairs):
         self.moments, self.radical, self.bracket, self.vol = {}, {}, {}, {}
-        tickers = sorted(ints)
-        for t in tickers:
+        for t in sorted({t for pair in pairs for t in pair}):
             m = Moments.from_pairs(ints[t], ints[t])
             lo, _ = m.volatility_x(scales[t]).bracket(BRACKET)
             self.vol[t] = lo.as_fraction()
-        for a, b in combinations(tickers, 2):
+        for a, b in pairs:
             m = Moments.from_pairs(ints[a], ints[b])
             self.moments[a, b] = m
             if m.correlation_defined:
@@ -87,18 +87,30 @@ class ExactStats:
         return ranked
 
 
-def exact_stats(series, lo, hi):
+def all_pairs(tickers):
+    return list(combinations(sorted(tickers), 2))
+
+
+def sample_pairs(tickers, count, seed=20261217):
+    """All pairs, or a seeded random sample of ``count`` of them."""
+    pairs = all_pairs(tickers)
+    if count is None or count >= len(pairs):
+        return pairs
+    return sorted(random.Random(seed).sample(pairs, count))
+
+
+def exact_stats(series, lo, hi, pairs):
     ints, scales, bits = {}, {}, 0
-    for t, s in series.items():
-        ints[t], scales[t] = common_denominator([g - 1 for g in s.gross[lo:hi]])
+    for t in sorted({t for pair in pairs for t in pair}):
+        ints[t], scales[t] = common_denominator([g - 1 for g in series[t].gross[lo:hi]])
         bits = max(bits, scales[t].bit_length())
-    return ExactStats(ints, scales), bits
+    return ExactStats(ints, scales, pairs), bits
 
 
-def quantised_stats(series, lo, hi, scale):
-    ints = {t: [quantise_return(g - 1, scale).value for g in s.gross[lo:hi]]
-            for t, s in series.items()}
-    return ExactStats(ints, {t: scale for t in ints})
+def quantised_stats(series, lo, hi, scale, pairs):
+    ints = {t: [quantise_return(g - 1, scale).value for g in series[t].gross[lo:hi]]
+            for t in sorted({t for pair in pairs for t in pair})}
+    return ExactStats(ints, {t: scale for t in ints}, pairs)
 
 
 def float_returns(series, lo, hi, subtract_first=True):
@@ -119,9 +131,9 @@ def float_returns(series, lo, hi, subtract_first=True):
     return out
 
 
-def float_stats(returns, algo):
+def float_stats(returns, algo, pairs):
     corr, vol = {}, {}
-    for a, b in combinations(sorted(returns), 2):
+    for a, b in pairs:
         f = algo(returns[a], returns[b])
         corr[a, b] = f.corr
         vol.setdefault(a, f.var_x ** 0.5)
@@ -129,24 +141,30 @@ def float_stats(returns, algo):
     return corr, vol
 
 
-def numpy_stats(returns):
+def numpy_stats(returns, pairs):
     tickers = sorted(returns)
+    pos = {t: i for i, t in enumerate(tickers)}
     x = np.array([returns[t] for t in tickers])
     with np.errstate(invalid="ignore", divide="ignore"):
         c = np.corrcoef(x)
     sd = x.std(axis=1, ddof=1)
-    corr = {(tickers[i], tickers[j]): float(c[i, j])
-            for i in range(len(tickers)) for j in range(i + 1, len(tickers))}
+    corr = {(a, b): float(c[pos[a], pos[b]]) for a, b in pairs}
     return corr, {t: float(sd[i]) for i, t in enumerate(tickers)}
 
 
-def bloomberg_stats(data_dir, dates):
+_ADJUSTED = {}
+
+
+def bloomberg_stats(data_dir, dates, tickers, pairs):
     """The usual pipeline: adjusted closes -> pct_change -> pandas corr."""
-    px = pd.read_csv(f"{data_dir}/adjusted.csv").pivot(index="date", columns="ticker", values="close")
-    r = px.loc[dates].pct_change().iloc[1:]
-    c, sd = r.corr(), r.std()
-    tickers = sorted(r.columns)
-    corr = {(a, b): float(c.loc[a, b]) for a, b in combinations(tickers, 2)}
+    if data_dir not in _ADJUSTED:
+        _ADJUSTED[data_dir] = pd.read_csv(f"{data_dir}/adjusted.csv").pivot(
+            index="date", columns="ticker", values="close")
+    tickers = sorted(tickers)
+    r = _ADJUSTED[data_dir].loc[dates, tickers].pct_change().iloc[1:]
+    c, sd = r.corr().to_numpy(), r.std()
+    pos = {t: i for i, t in enumerate(tickers)}
+    corr = {(a, b): float(c[pos[a], pos[b]]) for a, b in pairs}
     return corr, {t: float(sd[t]) for t in tickers}
 
 
@@ -191,30 +209,31 @@ def summarise(truth, corr=None, vol=None, exact=None):
     }
 
 
-def study(series, lo, hi, data_dir=None, dates=None):
-    """All variants against truth on observations [lo, hi)."""
+def study(series, lo, hi, pairs, data_dir=None, dates=None):
+    """All variants against truth on observations [lo, hi) for ``pairs``."""
     t0 = time.perf_counter()
-    truth, bits = exact_stats(series, lo, hi)
+    truth, bits = exact_stats(series, lo, hi, pairs)
     timing = {"exact rational": time.perf_counter() - t0}
     rows = {}
     ratio_first = float_returns(series, lo, hi, subtract_first=False)
-    rows["float64 b/a-1"] = summarise(truth, *float_stats(ratio_first, baselines.two_pass))
+    rows["float64 b/a-1"] = summarise(truth, *float_stats(ratio_first, baselines.two_pass, pairs))
     fr = float_returns(series, lo, hi)
     t0 = time.perf_counter()
-    stats = float_stats(fr, baselines.two_pass)
+    stats = float_stats(fr, baselines.two_pass, pairs)
     timing["float64 two-pass"] = time.perf_counter() - t0
     rows["float64 (b-a)/a"] = summarise(truth, *stats)
     if np is not None:
         t0 = time.perf_counter()
-        stats = numpy_stats(fr)
+        stats = numpy_stats(fr, pairs)
         timing["float64 numpy"] = time.perf_counter() - t0
         rows["float64 numpy"] = summarise(truth, *stats)
     if pd is not None and data_dir is not None:
-        rows["Bloomberg adjusted"] = summarise(truth, *bloomberg_stats(data_dir, dates))
+        rows["Bloomberg adjusted"] = summarise(
+            truth, *bloomberg_stats(data_dir, dates, list(series), pairs))
     for s in SCALES:
         label = f"quantised S=1e{len(str(s)) - 1}"
         t0 = time.perf_counter()
-        q = quantised_stats(series, lo, hi, s)
+        q = quantised_stats(series, lo, hi, s, pairs)
         timing[label] = time.perf_counter() - t0
         rows[label] = summarise(truth, exact=q)
     return rows, timing, bits
@@ -253,39 +272,53 @@ def _print(rows):
               f"{r['max_move']:>9}{r['top_changed']:>11}{r['undefined']:>10}")
 
 
-def main(data_dir="discrete/data"):
+def describe_panel(data_dir, series, dates, failures, partial):
+    """Header lines shared by the real-data studies."""
+    from .realdata import failure_summary
+    n = len(dates) - 1
+    actions = sum(len(s.action_dates) for s in series.values())
+    print(f"   panel: {len(series)} instruments on one calendar, {dates[0]} to {dates[-1]}, "
+          f"{n} daily returns each, {actions} split/dividend dates")
+    print(f"   inputs: {manifest(data_dir)}")
+    print(f"   left out: {len(partial)} without the full calendar; {len(failures)} failing validation "
+          f"{failure_summary(failures) if failures else ''}")
+
+
+def main(data_dir="discrete/data", full_pairs=None, window_pairs=None):
+    full_pairs = int(full_pairs) if full_pairs else None
+    window_pairs = int(window_pairs) if window_pairs else None
     try:
-        series, dates, failures = aligned_universe(data_dir)
+        series, dates, failures, partial = aligned_universe(data_dir)
     except (ValueError, UndefinedError) as exc:
         sys.exit(f"cannot run: {exc}")
     n = len(dates) - 1
-    actions = sum(len(s.action_dates) for s in series.values())
     print("A1 ARITHMETIC PARITY ON REAL DAILY DATA")
-    print(f"   {len(series)} instruments, {dates[0]} to {dates[-1]}, {n} daily returns each, "
-          f"{actions} split/dividend dates")
-    print(f"   inputs: {manifest(data_dir)}")
-    print(f"   excluded after validation against Bloomberg adjusted closes: "
-          f"{sorted(failures) if failures else 'none'}")
+    describe_panel(data_dir, series, dates, failures, partial)
     print(f"   {factor_rounding_days(data_dir)} returns, all on split/dividend dates, reconcile only "
           f"after allowing for Bloomberg's rounded adjustment factor")
     total, weak = unconfirmed_actions(data_dir)
-    print(f"   removing any one of the {total} corporate actions is caught by validation, except: "
-          f"{weak if weak else 'none'}")
+    print(f"   removing any one of the {total} corporate actions is caught by validation, "
+          f"except {len(weak)}: {weak[:5]}{' ...' if len(weak) > 5 else ''}")
 
-    rows, timing, bits = study(series, 0, n, data_dir, dates)
-    print(f"\n1. Full sample ({n} days, {len(series) * (len(series) - 1) // 2} pairs)")
+    every = len(all_pairs(series))
+    pairs = sample_pairs(series, full_pairs)
+    rows, timing, bits = study(series, 0, n, pairs, data_dir, dates)
+    print(f"\n1. Full sample ({n} days, {len(pairs)} of {every} pairs"
+          f"{', seeded random sample' if len(pairs) < every else ''})", flush=True)
     _print(rows)
     print(f"   exact returns share a common denominator of up to {bits:,} bits per instrument")
-    print("   time for the full pair matrix: " +
-          ", ".join(f"{k} {v:.2f}s" for k, v in timing.items()))
+    print("   time: " + ", ".join(f"{k} {v:.2f}s" for k, v in timing.items()), flush=True)
+    del rows
 
+    pairs = sample_pairs(series, window_pairs)
     windows = [(lo, lo + WINDOW) for lo in range(0, n - WINDOW + 1, WINDOW)]
     per_window, wbits = [], 0
     for lo, hi in windows:
-        r, _, b = study(series, lo, hi, data_dir, dates[lo:hi + 1])
+        r, _, b = study(series, lo, hi, pairs, data_dir, dates[lo:hi + 1])
         per_window.append(r)
         wbits = max(wbits, b)
-    print(f"\n2. {len(windows)} non-overlapping {WINDOW}-day windows (totals across windows)")
+    print(f"\n2. {len(windows)} non-overlapping {WINDOW}-day windows, {len(pairs)} of {every} pairs "
+          f"(totals across windows)")
     _print(_combine_windows(per_window))
     print(f"   common denominator of up to {wbits:,} bits per instrument")
 
