@@ -26,7 +26,7 @@ clarity rather than speed.
 | `dynamics.py` | `TransitionCounts`, `TransitionMatrix` (exact powers, certified fixed-point bounds, stationary distribution), `HoldingTimes`, graph Laplacians and polynomial filters, word and subsequence counts | §8 |
 | `experiments/design.py` | Frozen design of the Track B walk-forward experiments: horizons, partitions, feature sets, endpoints, bootstrap | §11 |
 | `experiments/run.py` | Runs B1–B4 on the real panel; the holdout only with `--holdout` | §11 B1–B4 |
-| `native/` | C++ kernels (128-bit, overflow checked) for the fixed-scale integer path: moments, pair moments, Gram matrix, Kendall counts, path statistics, event counts. Build with `sh discrete/native/build.sh` | §4–7 |
+| `native/` | C++ extensions, each tested for equality against the Python core. `_kernels`: 128-bit overflow-checked moments, Gram matrix, Kendall counts, path statistics, event counts. `psd.py`: the exact PSD test two ways, GMP Bareiss (`psd_check_gmp`) and multi-modular with exact certification (`psd_check_modular`), plus big-integer pair moments. `bench.py` compares them. Build with `sh discrete/native/build.sh` | §4–7, §9 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `real_dynamics.py` | Direction-state Markov models on real daily data: exact transitions, run lengths, out-of-sample order comparison | §8 |
 | `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
