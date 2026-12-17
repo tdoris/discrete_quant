@@ -97,6 +97,7 @@ For real daily data:
 
 ```
 # needs streamline and Bloomberg; arguments: index, output directory, start, end
+# (writes prices, actions, the universe and the per-snapshot membership table)
 Rscript discrete/tools/fetch_daily.R "SPX Index" discrete/data_sp500
 Rscript discrete/tools/fetch_reference.R discrete/data_sp500   # factors, sectors, volume
 uv venv discrete/.venv --python 3.12
