@@ -102,7 +102,9 @@ resultant.
 
 Symbolic rewrites keep domain restrictions. `sqrt(x) − sqrt(x)` is stored as
 `0·sqrt(x)` and raises `DomainError` at `x = −1`. `sqrt(2) − sqrt(2)` is defined,
-so it reduces to `0`.
+so it reduces to `0`. Where a factor is a computable real, definedness is checked
+to 64 bits and the product stays lazy; a violation smaller than that surfaces
+only when the result is refined.
 
 ## Discrete counterparts
 
@@ -197,9 +199,29 @@ python3 -m unittest discover -s dcm/tests -t .
 | `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_against_discrete.py` | Agreement with the separately written `discrete` finance package |
-| `test_review.py` | One regression test for each defect found in review |
+| `test_review.py` | A regression test for each defect found in review |
 
-The package was reviewed independently with Codex. See *Review record* below.
+## Review record
+
+Codex reviewed the package three times with instructions to construct failing inputs.
+Every finding was reproduced, fixed, and given a regression test in
+`test_review.py`.
+
+| Round | Findings | Kinds |
+|---|---|---|
+| 1 | 25 | Two false certificates accepted by the checker (an unbounded LP as optimal; contradictory definiteness flags). A ridge bound smaller than the true error when flags came from an iterator. A convex QP reported as unbounded. A search bound lost when a callback exhausted the budget. A wrong quantile of a mapped variable. Integer division in the rational semiring returning a float. A wrong lasso objective with unpenalised coefficients. The rest: missing validation, budget paths, hash-order dependence |
+| 2 | 20 | No wrong value in the linear algebra, optimisation, number-system or certificate code. One symbolic domain restriction still lost through a lazy real. Iterator inputs read twice in four functions. Bit and step budgets not enforced in six places. The rest: ragged or mismatched inputs, floats accepted at remaining entry points, raw Python exceptions |
+
+| 3 | 4 | A check of the round 2 fixes only: integer division in a user-defined field, a square-root domain hidden by a coarse enclosure, and two inputs that the new validation refused wrongly (algebraic logarithm bases, `range` as tensor data) |
+
+Round 2 confirmed the round 1 fixes as sound, including the gcd-based equality
+test for algebraic numbers and the rank witnesses without a cut-off.
+
+Separately, a fuzz run compared about 146,000 algebraic-number results and 7,600
+computable-real enclosures with 80-digit decimal arithmetic. It found no wrong
+value. It did find two cost problems, both fixed: comparison of algebraic numbers
+built a high-degree difference polynomial, and polynomial remainder sequences
+grew without bound.
 
 ## Limits
 
@@ -214,6 +236,9 @@ The package was reviewed independently with Codex. See *Review record* below.
   Gröbner bases.
 - **Primality** is decided below 3.3 × 10²⁴. Above that `is_prime` raises
   `DomainError`; it does not return a probable answer.
+- **Budgets** bound steps and number size at the public solvers listed above. They
+  are not threaded through every helper; a function without a `budget` argument
+  runs to completion.
 - **Lasso.** The active-set search falls back to enumeration when it stalls.
   Enumeration covers at most 12 penalised coefficients; beyond that the result is
   `ResourceLimit`.

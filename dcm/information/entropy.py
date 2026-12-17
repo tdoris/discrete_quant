@@ -19,6 +19,7 @@ meanings.
 
 from fractions import Fraction
 
+from ..scalar.algebraic import Algebraic
 from ..core import DomainError, Ordering, Q, StrictTypeError, ordering_of
 from ..scalar import computable
 from ..scalar.computable import Real
@@ -45,8 +46,12 @@ def _base(base):
     """A logarithm base: positive and not 1 (log 1 = 0 would divide by zero)."""
     if isinstance(base, Real):
         return base
-    base = Q(base)
-    if base <= 0 or base == 1:
+    if isinstance(base, Algebraic):
+        bad = base.sign() <= 0 or base.compare(1) is Ordering.EQUAL
+    else:
+        base = Q(base)
+        bad = base <= 0 or base == 1
+    if bad:
         raise DomainError("a logarithm base is positive and different from 1")
     return base
 

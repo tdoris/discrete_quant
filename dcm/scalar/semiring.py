@@ -85,7 +85,10 @@ class Semiring:
         if b == self.zero:
             raise DomainError("division by zero")
         if self.divide is None:   # a field whose elements divide exactly with "/"
-            return self.check(a) / self.check(b)
+            a, b = self.check(a), self.check(b)
+            if is_rational(a) and is_rational(b):
+                return Fraction(a) / Fraction(b)      # never int / int
+            return a / b
         return self.divide(self.check(a), self.check(b))
 
 

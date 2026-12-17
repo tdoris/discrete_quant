@@ -10,10 +10,15 @@ multiplication, marginalisation of probability tables, counting and
 shortest-path composition are the same operation under different algebras.
 """
 
+from collections.abc import Sequence
 from itertools import product
 
 from ..core import DimensionError, DomainError, StrictTypeError, is_int
 from ..scalar import semiring as sr_mod
+
+
+def _is_seq(x):
+    return isinstance(x, Sequence) and not isinstance(x, (str, bytes))
 
 
 class Tensor:
@@ -55,13 +60,13 @@ class Tensor:
     def from_nested(cls, axes, nested, zero=0, storage=None):
         shape, level = [], nested
         for _ in axes:
-            if not isinstance(level, (list, tuple)) or not level:
+            if not _is_seq(level) or not len(level):
                 raise DimensionError("nesting is shallower than the axes, or empty")
             shape.append(len(level))
             level = level[0]
         flat = [nested]
         for extent in shape:
-            if any(not isinstance(sub, (list, tuple)) or len(sub) != extent for sub in flat):
+            if any(not _is_seq(sub) or len(sub) != extent for sub in flat):
                 raise DimensionError("nested data is ragged")
             flat = [x for sub in flat for x in sub]
         return cls(axes, shape, flat, zero, storage)

@@ -139,7 +139,8 @@ class Strictness(unittest.TestCase):
     def test_symbolic_rewrites_keep_domain_restrictions(self):
         x = S.Sym("x")
         for e, bad in ((S.sqrt(x) - S.sqrt(x), -1), (0 * S.log(x), -1), (x / x - 1, 0)):
-            self.assertEqual(S.evaluate(e, {x: 4}), 0)
+            value = S.evaluate(e, {x: 4})     # exact zero, or a lazy real that encloses zero
+            self.assertTrue(value == 0 if isinstance(value, F) else value.enclose(40).contains(0))
             with self.assertRaises(DomainError):
                 S.evaluate(e, {x: bad})
         self.assertEqual(S.sqrt(2) - S.sqrt(2), S.Const(0))     # defined, so it cancels
@@ -220,7 +221,9 @@ class SecondReview(unittest.TestCase):
         x = S.Sym("x")
         with self.assertRaises(DomainError):
             S.evaluate(0 * S.log(-S.exp(x)), {x: 0})
-        self.assertEqual(S.evaluate(0 * S.log(S.exp(x)), {x: 0}), 0)
+        with self.assertRaises(DomainError):
+            S.evaluate(0 * S.sqrt(-S.exp(x)), {x: -10})
+        self.assertTrue(S.evaluate(0 * S.log(S.exp(x)), {x: 0}).enclose(40).contains(0))
 
     def test_inputs_given_as_iterators(self):
         self.assertIs(compare_log_loss([0], [0], iter([[1]]), iter([1]), Budget(precision=32)).ordering,
@@ -238,6 +241,9 @@ class SecondReview(unittest.TestCase):
         s = Semiring("Q", F(0), F(1), operator.add, operator.mul, lambda x: isinstance(x, F),
                      has_division=True)
         self.assertEqual(s.div(F(1), F(2)), F(1, 2))
+        from dcm.core import is_rational
+        q = Semiring("Q", 0, 1, operator.add, operator.mul, is_rational, has_division=True).div(1, 3)
+        self.assertEqual((q, type(q)), (F(1, 3), F))
 
     def test_bit_and_step_budgets(self):
         for call in (lambda: solve_lp([3], [[F(1, 3)]], [0], Budget(bits=2)),
@@ -289,6 +295,9 @@ class SecondReview(unittest.TestCase):
             h.refine_even([F(1, 2)], 0)
         self.assertEqual(Evidence({"a": 1}) - Evidence({"b": 0}), Evidence({"a": 1}))
         self.assertEqual(combinatorics.series_inverse([1], 0), [])
+        from dcm.scalar.algebraic import sqrt as asqrt
+        self.assertTrue(entropy(Distribution(1, 1), base=asqrt(2)).enclose(12).contains(2))
+        self.assertEqual(Tensor.from_nested(("x",), range(3)).to_nested(), [0, 1, 2])
 
     def test_inexact_inputs_are_refused(self):
         for call in (lambda: Tensor(("x",), (1,), [0.1]).total(),

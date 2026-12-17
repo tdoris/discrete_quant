@@ -22,6 +22,7 @@ from .algebraic import Algebraic
 from .computable import Real
 
 FUNCTIONS = ("exp", "log", "sin", "cos")
+ZERO_PRODUCT_BITS = 64   # refinement applied to a lazy factor of an exact zero
 
 
 class Expr:
@@ -403,10 +404,14 @@ def evaluate(e, env=None):
         if isinstance(e, Mul):
             vals = [go(f) for f in e.factors]   # every factor is checked for its domain
             if any(isinstance(v, Fraction) and v == 0 for v in vals):
-                for v in vals:                  # a lazy real is defined only if it encloses
-                    if isinstance(v, Real):
-                        v.enclose(0)
-                return Fraction(0)              # an exact zero times a defined value
+                lazy = [v for v in vals if isinstance(v, Real)]
+                if not lazy:
+                    return Fraction(0)          # an exact zero times defined exact values
+                # Whether a lazy real is defined cannot always be decided.
+                # Refine far enough to expose an evident violation, and keep
+                # the product lazy so the obligation stays with the result.
+                for v in lazy:
+                    v.enclose(ZERO_PRODUCT_BITS)
             return _fold(vals, lambda a, b: a * b)
         if isinstance(e, Pow):
             return _narrow(_pow_value(go(e.base), e.exponent))
