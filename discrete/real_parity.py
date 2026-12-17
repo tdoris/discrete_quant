@@ -32,7 +32,8 @@ from statistics import median
 
 from . import baselines
 from .errors import UndefinedError
-from .moments import Moments, correlation_above
+from .moments import correlation_above
+from .native import auto
 from .parity import BRACKET, THRESHOLDS
 from .realdata import aligned_universe, factor_rounding_days, manifest, unconfirmed_actions
 from .returns import common_denominator, quantise_return
@@ -56,12 +57,15 @@ class ExactStats:
 
     def __init__(self, ints, scales, pairs):
         self.moments, self.radical, self.bracket, self.vol = {}, {}, {}, {}
-        for t in sorted({t for pair in pairs for t in pair}):
-            m = Moments.from_pairs(ints[t], ints[t])
+        tickers = sorted({t for pair in pairs for t in pair})
+        pos = {t: i for i, t in enumerate(tickers)}
+        columns = [ints[t] for t in tickers]
+        own = auto.pair_moments(columns, [(i, i) for i in range(len(tickers))])
+        for t, m in zip(tickers, own):
             lo, _ = m.volatility_x(scales[t]).bracket(BRACKET)
             self.vol[t] = lo.as_fraction()
-        for a, b in pairs:
-            m = Moments.from_pairs(ints[a], ints[b])
+        joint = auto.pair_moments(columns, [(pos[a], pos[b]) for a, b in pairs])
+        for (a, b), m in zip(pairs, joint):
             self.moments[a, b] = m
             if m.correlation_defined:
                 rho = m.correlation()
@@ -280,6 +284,7 @@ def describe_panel(data_dir, series, dates, failures, partial):
     print(f"   panel: {len(series)} instruments on one calendar, {dates[0]} to {dates[-1]}, "
           f"{n} daily returns each, {actions} split/dividend dates")
     print(f"   inputs: {manifest(data_dir)}")
+    print(f"   exact arithmetic backend: {auto.BACKEND}")
     print(f"   left out: {len(partial)} without the full calendar; {len(failures)} failing validation "
           f"{failure_summary(failures) if failures else ''}")
 

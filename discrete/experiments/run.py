@@ -20,12 +20,12 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 
-from ..clocks import DIRECTIONAL, DISPLACEMENT, ClockSpec, event_stream
+from ..clocks import DIRECTIONAL, DISPLACEMENT
 from ..dependence import (
-    DIRECTIONS, Bands, CountTable, direction, directional_agreement, kendall_counts,
+    DIRECTIONS, Bands, CountTable, direction, directional_agreement,
 )
 from ..errors import UndefinedError
-from ..paths import PathStats
+from ..native import auto
 from ..rational import Rational
 from ..real_parity import describe_panel
 from ..real_paths import exact_states
@@ -187,23 +187,23 @@ def instrument_experiments(panel, holdout):
             b3[f][t] = b2[f][t]
         cols = {f: np.full(m, NAN) for f in D.FEATURES["B2"]["discrete"] + D.FEATURES["B3"]["discrete"]}
         for i in range(m):
-            path = [int(k) for k in panel.states[i, t - D.LOOKBACK:t + 1]]
-            s = PathStats.from_path(path)
-            cols["log_v1"][i], cols["log_v2"][i] = _log(s.v1), _log(s.v2)
-            cols["log_max_jump"][i] = _log(s.max_jump)
-            try:
-                cols["efficiency"][i] = s.efficiency().to_float()
-                cols["log_mean_square_jump"][i] = _log(s.mean_square_jump().to_float())
-                cols["reversal_rate"][i] = s.reversal_rate().to_float()
-            except UndefinedError:
-                pass
-            obs = list(enumerate(path))
+            path = panel.states[i, t - D.LOOKBACK:t + 1]
+            s = auto.path_summary(path)
+            v1, v2 = s["v1"], s["v2"]
+            cols["log_v1"][i], cols["log_v2"][i] = _log(v1), _log(v2)
+            cols["log_max_jump"][i] = _log(s["max_jump"])
+            if v1:                                    # the definitions of paths.PathStats
+                cols["efficiency"][i] = abs(int(path[-1]) - int(path[0])) / v1
+                cols["log_mean_square_jump"][i] = _log(v2 / v1)
+            nonzero = s["up_moves"] + s["down_moves"]
+            if nonzero >= 2:
+                cols["reversal_rate"][i] = s["reversals"] / (nonzero - 1)
             for h in D.EVENT_THRESHOLDS:
-                n_events = sum(1 for _ in event_stream(obs, ClockSpec(DISPLACEMENT, h)))
+                n_events = auto.event_count(path, DISPLACEMENT, h)
                 cols[f"log_displacement_events_{h}"][i] = float(np.log1p(n_events))
                 days_per_event[h].append(D.LOOKBACK / n_events if n_events else NAN)
                 if h != D.EVENT_THRESHOLDS[0]:
-                    n_dc = sum(1 for _ in event_stream(obs, ClockSpec(DIRECTIONAL, h)))
+                    n_dc = auto.event_count(path, DIRECTIONAL, h)
                     cols[f"log_directional_events_{h}"][i] = float(np.log1p(n_dc))
         for f in D.FEATURES["B2"]["discrete"]:
             b2[f][t] = cols[f]
@@ -265,12 +265,13 @@ def pair_dependence(panel, pairs, holdout):
         res = _residuals(r, panel.market[t - D.LOOKBACK:t])
         feats["residual_corr"][t] = _corr_rows(res[ix], res[iy])
         q = [row[t - D.LOOKBACK:t] for row in panel.quant]
+        qa = np.array(q, dtype=np.int64)
         sym_dir = [[direction(v) for v in row] for row in q]
         sym_band = [[bands(v) for v in row] for row in q]
         cols = {f: np.full(len(pairs), NAN) for f in D.FEATURES["B1"]["discrete"]}
         for j, (a, b) in enumerate(pairs):
             try:
-                cols["kendall_tau_b"][j] = kendall_counts(q[a], q[b]).tau_b().to_float()
+                cols["kendall_tau_b"][j] = auto.kendall_counts(qa[a], qa[b]).tau_b().to_float()
             except UndefinedError:
                 pass
             try:

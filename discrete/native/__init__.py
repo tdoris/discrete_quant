@@ -12,7 +12,10 @@ Build with ``sh discrete/native/build.sh``; ``AVAILABLE`` says whether the
 extension is present. numpy is required.
 """
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:          # the kernels need numpy; without it only the core is used
+    np = None
 
 from ..clocks import DIRECTIONAL, DISPLACEMENT, VIRTUAL
 from ..dependence import KendallCounts
@@ -21,6 +24,8 @@ from ..moments import Moments
 from ..risk import GramAccumulator
 
 try:
+    if np is None:
+        raise ImportError("numpy is required")
     from . import _kernels
     AVAILABLE = True
 except ImportError:          # not built

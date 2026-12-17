@@ -5,9 +5,11 @@ no rounding anywhere. Against it, the same quantities computed in float64 with
 numpy from the same inputs, from Bloomberg's adjusted closes, and from returns
 quantised at S = 1e8.
 
-Exact rational arithmetic on a full covariance matrix grows too large to be
-practical beyond a few dozen instruments (each instrument's returns share a
-denominator of thousands of bits). So:
+Each instrument's exact returns share a denominator of thousands of bits, so
+the fully rational matrix work is kept to a core of names; everything else
+uses the whole panel. Exact sums, Gram matrices and PSD tests go through
+``native.auto``, which uses the C++ kernels when they are built and the
+Python core otherwise, with identical results.
 
   * sections 1 and 5 use a fixed core of 40 large caps, fully rational;
   * section 2 uses the whole panel with returns quantised at S = 1e8, where
@@ -27,14 +29,12 @@ from statistics import median
 import numpy as np
 import pandas as pd
 
-from .moments import Moments
+from .native import auto
 from .rational import Rational
 from .real_parity import describe_panel, float_returns
 from .realdata import QUANTUM, aligned_universe
 from .returns import common_denominator, quantise_return
-from .risk import (
-    GramAccumulator, historical_es, historical_var, ols, psd_check,
-)
+from .risk import historical_es, historical_var, ols
 
 S8 = 10**8
 CORE = ("AAPL MSFT NVDA AMZN GOOGL GOOG META TSLA AVGO JPM BAC WFC C GS MS V MA XOM CVX COP "
@@ -57,7 +57,7 @@ def exact_portfolio_variance(returns, v):
     held = [(col, w) for col, w in zip(returns, v) if w]
     z = [sum((col[t] * w for col, w in held), Rational(0)) for t in range(len(returns[0]))]
     ints, scale = common_denominator(z)
-    return Moments.from_pairs(ints, ints).variance_x(scale)
+    return auto.pair_moments([ints], [(0, 0)])[0].variance_x(scale)
 
 
 def _singular_windows(columns, fl, window, label, rescale=False):
@@ -73,7 +73,7 @@ def _singular_windows(columns, fl, window, label, rescale=False):
         cols = [c[lo:lo + window] for c in columns]
         if rescale:
             cols = [common_denominator(c)[0] for c in cols]
-        res = psd_check(GramAccumulator.from_columns(cols).K())
+        res = auto.psd_check(auto.gram(cols).K())
         if not res.is_psd:
             raise AssertionError("an exact Gram matrix on common rows must be PSD")
         ranks.add(res.rank)
@@ -96,7 +96,7 @@ def section_core_covariance(core, exact_r, fl):
     print(f"\n1. Covariance matrix, core of {m} instruments, exact rational returns")
     ints, scales = zip(*(common_denominator(r) for r in exact_r))
     t0 = time.perf_counter()
-    acc = GramAccumulator.from_columns(ints)
+    acc = auto.gram(ints)
     cov = acc.covariance(scales)
     t_exact = time.perf_counter() - t0
     t0 = time.perf_counter()
@@ -106,7 +106,7 @@ def section_core_covariance(core, exact_r, fl):
     print(f"   full sample, {n} days: numpy.cov relative error max {max(errs):.1e}, "
           f"median {median(errs):.1e}")
     t0 = time.perf_counter()
-    res = psd_check(acc.K())
+    res = auto.psd_check(acc.K())
     t_psd = time.perf_counter() - t0
     print(f"   exact PSD test: is_psd={res.is_psd}, rank {res.rank} of {m}; "
           f"numpy smallest eigenvalue {np.linalg.eigvalsh(fcov)[0]:.3e}")
@@ -124,7 +124,7 @@ def section_panel_covariance(quant):
     fq = np.array(quant, dtype=float) / S8
     print(f"\n2. Covariance matrix, whole panel of {m} instruments, returns quantised at S=1e8")
     t0 = time.perf_counter()
-    qacc = GramAccumulator.from_columns(quant)
+    qacc = auto.gram(quant)
     t_gram = time.perf_counter() - t0
     cov, fcov = qacc.covariance(S8), np.cov(fq)
     rng = random.Random(7)
@@ -133,7 +133,7 @@ def section_panel_covariance(quant):
     print(f"   full sample, {n} days: numpy.cov relative error max {max(errs):.1e}, "
           f"median {median(errs):.1e} (20,000 random entries)")
     t0 = time.perf_counter()
-    res = psd_check(qacc.K())
+    res = auto.psd_check(qacc.K())
     t_psd = time.perf_counter() - t0
     eig = np.linalg.eigvalsh(fcov)
     print(f"   exact PSD test: is_psd={res.is_psd}, rank {res.rank} of {m}; numpy smallest "

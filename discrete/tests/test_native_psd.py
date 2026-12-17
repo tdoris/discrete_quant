@@ -125,3 +125,35 @@ class NativePsdTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackendSelectionTests(unittest.TestCase):
+    """auto.* must equal the core whatever is built (also runs with nothing built)."""
+
+    def test_auto_matches_core(self):
+        from discrete import DIRECTIONAL, DISPLACEMENT, VIRTUAL, ClockSpec, PathStats, event_stream
+        from discrete.dependence import kendall_counts
+        from discrete.native import auto
+        rng = random.Random(106)
+        for bits in (20, 62, 400):                  # int64, overflowing 128-bit sums, wide
+            cols = [[rng.getrandbits(bits) - 2**(bits - 1) for _ in range(40)] for _ in range(4)]
+            pairs = [(0, 1), (2, 2), (3, 0)]
+            got = auto.pair_moments(cols, pairs, 3, 33)
+            self.assertEqual(got, [Moments.from_pairs(cols[i][3:33], cols[j][3:33]) for i, j in pairs])
+            fast, slow = auto.gram(cols), GramAccumulator.from_columns(cols)
+            self.assertEqual((fast.n, fast.s, fast.q), (slow.n, slow.s, slow.q))
+            self.assertEqual(auto.psd_check(slow.K()), psd_check(slow.K()))
+        self.assertEqual(auto.pair_moments([[1, 2]], []), [])
+        xs = [rng.randint(-5, 5) for _ in range(50)]
+        ys = [rng.randint(-5, 5) for _ in range(50)]
+        self.assertEqual(auto.kendall_counts(xs, ys), kendall_counts(xs, ys))
+        path = [0]
+        for _ in range(60):
+            path.append(path[-1] + rng.choice((0, 1, -2, 5)))
+        s = PathStats.from_path(path)
+        summary = auto.path_summary(path)
+        self.assertEqual(summary, {k: getattr(s, k) for k in summary})
+        for kind in (DISPLACEMENT, VIRTUAL, DIRECTIONAL):
+            self.assertEqual(auto.event_count(path, kind, 3),
+                             sum(1 for _ in event_stream(enumerate(path), ClockSpec(kind, 3))))
+        self.assertTrue(auto.BACKEND)

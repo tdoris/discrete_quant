@@ -20,7 +20,8 @@ from statistics import median
 
 import pandas as pd
 
-from .clocks import DIRECTIONAL, DISPLACEMENT, VIRTUAL, ClockSpec, event_stream
+from .clocks import DIRECTIONAL, DISPLACEMENT, VIRTUAL
+from .native import auto
 from .paths import PathStats, log_coordinates
 from .rational import Rational
 from .real_parity import describe_panel
@@ -52,7 +53,7 @@ def _quantiles(values):
 
 
 def _counts(states, kind, h):
-    return sum(1 for _ in event_stream(enumerate(states), ClockSpec(kind, h)))
+    return auto.event_count(states, kind, h)
 
 
 def _compare(label, exact, other):
