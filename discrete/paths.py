@@ -22,7 +22,7 @@ same path can be joined exactly with ``concat``.
 """
 
 from collections import Counter
-from math import floor, gcd, log
+from math import floor, gcd, log, log1p
 
 from .errors import LadderVersionError, StrictTypeError, UndefinedError
 from .ladder import TickState
@@ -298,7 +298,19 @@ def log_coordinates_from_returns(gross, q):
     if q <= 1:
         raise ValueError("grid ratio q must exceed 1")
     a, b = q.num, q.den
-    log_q = log(a) - log(b)
+    try:
+        log_q = log1p((a - b) / b)  # log(a) - log(b) cancels to zero for q close to 1
+    except OverflowError:
+        log_q = 0.0
+    if not (0.0 < log_q < float("inf")):
+        # no usable float proposal for this grid: decide every state directly
+        level, levels = Rational(1), [Rational(1)]
+        for g in gross:
+            if not isinstance(g, Rational) or g <= 0:
+                raise StrictTypeError("log_coordinates_from_returns expects positive Rational returns")
+            level = level * g
+            levels.append(level)
+        return log_coordinates(levels, q)
     num, den = 1, 1                 # the level, in lowest terms
     out = [0]
     for g in gross:
@@ -307,7 +319,8 @@ def log_coordinates_from_returns(gross, q):
         num, den = num * g.num, den * g.den
         common = gcd(num, den)
         num, den = num // common, den // common
-        k = floor((log(num) - log(den)) / log_q)
+        guess = (log(num) - log(den)) / log_q
+        k = floor(guess) if abs(guess) < 2.0 ** 52 else log_bin(Rational(num, den), q)
         while not _at_least(num, den, a, b, k):          # guess too high
             k -= 1
         while _at_least(num, den, a, b, k + 1):          # guess too low

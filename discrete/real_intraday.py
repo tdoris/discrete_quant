@@ -39,15 +39,19 @@ def _median(values):
 
 
 def direction_counts(moves, order):
-    """Counts of (previous ``order`` non-zero tick directions) -> next, as a
-    dict {context code: [down count, up count]}; directions coded 0/1."""
+    """Counts of (previous ``order`` non-zero tick directions) -> next, as an
+    array [context code] -> [down count, up count]; directions coded 0/1.
+    The first max(ORDERS) moves of a session are contexts only, for every
+    order, so all orders are compared on the same target moves."""
     d = (moves[moves != 0] > 0).astype(np.int64)
-    if len(d) <= order:
+    skip = max(ORDERS)                 # every order is scored on the same moves
+    if len(d) <= skip:
         return {}
-    code = np.zeros(len(d) - order, dtype=np.int64)
+    n = len(d) - skip
+    code = np.zeros(n, dtype=np.int64)
     for j in range(order):
-        code = code * 2 + d[j:len(d) - order + j]
-    nxt = d[order:]
+        code = code * 2 + d[skip - order + j:skip - order + j + n]
+    nxt = d[skip:]
     table = np.bincount(code * 2 + nxt, minlength=2 ** (order + 1)).reshape(-1, 2)
     return table
 
@@ -87,8 +91,10 @@ def main(data_dir="discrete/data_ticks"):
     counts = {t: {} for t in tickers}             # (day, order) -> transition table
     float_diff = defaultdict(lambda: [0, 0, 0])   # ticker -> [prints, differing states, ties among them]
     t0 = time.perf_counter()
+    exposure = 0                                  # session seconds, all instruments and days
     for (ticker, day), path in sorted(files.items()):
         s = load_session(path, ticker, day, registry)
+        exposure += s.close_time - s.open_time
         _, k = tick_path(s, registry)
         r = rows[ticker]
         r["prints"].append(s.prints)
@@ -160,9 +166,10 @@ def main(data_dir="discrete/data_ticks"):
         print(f"   {kind:<22}" + "".join(f"{c / sessions:>11,.0f}" for c in total))
         print(f"   {'  N(h) / N(2h)':<22}" + "".join(f"{a / b:>11.2f}" for a, b in zip(total, total[1:])))
     disp = sum(spectrum[DISPLACEMENT].values())
-    per = 23400 * len(tickers) * sessions / np.maximum(disp, 1)
-    print(f"   {'seconds per event':<22}" + "".join(f"{x:>11.1f}" for x in per)
-          + "   (displacement clock, mean over instruments)")
+    per = exposure / np.maximum(disp, 1)
+    print(f"   {'session s per event':<22}" + "".join(f"{x:>11.1f}" for x in per)
+          + "   (displacement clock: pooled session seconds divided by pooled events; "
+            "not the mean time between events)")
     print("   a driftless diffusion gives N(h)/N(2h) = 4; bid-ask bounce inflates the count at "
           "one tick")
 

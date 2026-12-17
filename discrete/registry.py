@@ -20,7 +20,7 @@ from bisect import bisect_right
 from datetime import date as _date
 from typing import NamedTuple
 
-from .errors import StrictTypeError, UndefinedError
+from .errors import StrictTypeError, UndefinedError, UnitMismatchError
 from .ladder import Ladder
 from .money import Money
 from .rational import Rational
@@ -116,21 +116,27 @@ class RulesRegistry:
         ladder = rules.ladder
         if rules.rounding == "reject":
             return ladder.encode(price)
-        units = price.rescale(ladder.quantum).units
-        return ladder.encode(Money(snap_units(ladder, units, rules.rounding), ladder.quantum,
+        if price.currency != ladder.currency:
+            raise UnitMismatchError(
+                f"price is in {price.currency}, the ladder for {key!r} in {ladder.currency}")
+        # the price in ladder quanta, exactly: it need not be a whole number of them
+        target = price.value / ladder.quantum
+        return ladder.encode(Money(_snap(ladder, target, rules.rounding), ladder.quantum,
                                    ladder.currency))
 
     def segments(self, key, observations):
-        """Cut dated observations ``(day, price)`` into runs under one ladder
-        version. Yields ``(RuleSet, [(day, TickState), ...])``; days must be
-        non-decreasing. No run spans a rule change."""
+        """Cut dated observations ``(day, price)`` into runs under one rule
+        set. Yields ``(RuleSet, [(day, TickState), ...])``; days must be
+        non-decreasing. No run spans a rule change of any kind: a new ladder,
+        lot size or rounding convention each start a new run, so the RuleSet
+        yielded describes every observation in its run."""
         current, run, last_day = None, [], None
         for day, price in observations:
             if last_day is not None and day < last_day:
                 raise ValueError("observations must be in date order")
             last_day = day
             rules = self.lookup(key, day)
-            if current is not None and rules.ladder != current.ladder:
+            if current is not None and rules != current:
                 yield current, run
                 run = []
             current = rules
@@ -174,20 +180,35 @@ class RulesRegistry:
 def snap_units(ladder, units, rounding):
     """The ladder state nearest ``units`` under a rounding convention."""
     require_int(units, "units")
-    below = ladder.decode_index(_floor_index(ladder, units))
-    if below == units:
-        return units
-    above = ladder.decode_index(_floor_index(ladder, units) + 1)
+    return _snap(ladder, Rational(units), rounding)
+
+
+def _snap(ladder, value, rounding):
+    """The ladder state for an exact price ``value`` (a Rational number of
+    ladder quanta). Only the neighbours the convention needs are looked up,
+    so rounding down works at the top of a bounded ladder."""
+    if rounding not in ("down", "up", "half_even"):
+        raise ValueError(f"unknown rounding {rounding!r}")
+    top = ladder.max_units
+    if top is not None and value > top:
+        if rounding == "down":
+            return top
+        raise UndefinedError("price is above the last ladder state")
+    index = _floor_index(ladder, value.floor())
+    below = ladder.decode_index(index)
+    if value == below:
+        return below
     if rounding == "down":
         return below
+    if top is not None and below == top:
+        raise UndefinedError("price is above the last ladder state")
+    above = ladder.decode_index(index + 1)
     if rounding == "up":
         return above
-    if rounding == "half_even":
-        lo, hi = units - below, above - units
-        if lo != hi:
-            return below if lo < hi else above
-        return below if _floor_index(ladder, units) % 2 == 0 else above
-    raise ValueError(f"unknown rounding {rounding!r}")
+    lo, hi = value - below, above - value
+    if lo != hi:
+        return below if lo < hi else above
+    return below if index % 2 == 0 else above
 
 
 def _floor_index(ladder, units):

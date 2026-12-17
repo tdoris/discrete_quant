@@ -406,6 +406,13 @@ class IncrementalLogStateTests(unittest.TestCase):
         self.assertEqual(log_coordinates_from_returns([q, q, Rational(1) / q, Rational(1) / (q * q * q)], q),
                          [0, 1, 2, 1, -2])
         self.assertEqual(log_coordinates_from_returns([], q), [0])
+        # a grid so fine that the float logarithm of q cancels, and one beyond float range
+        fine = Rational(2**60 + 1, 2**60)
+        self.assertEqual(log_coordinates_from_returns([fine, fine, Rational(1) / fine], fine), [0, 1, 2, 1])
+        finer = Rational(2**2000 + 1, 2**2000)
+        self.assertEqual(log_coordinates_from_returns([finer], finer), [0, 1])
+        huge = Rational(10**400, 1)
+        self.assertEqual(log_coordinates_from_returns([huge], Rational(10)), [0, 400])
         with self.assertRaises(StrictTypeError):
             log_coordinates_from_returns([1.01], q)
         with self.assertRaises(StrictTypeError):

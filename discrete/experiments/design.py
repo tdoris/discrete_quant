@@ -54,12 +54,38 @@ the holdout, and version 1's holdout results for that period have been seen.
 The version 2 holdout is therefore a corrected re-estimate, not a fresh
 out-of-sample test.
 
+Version 3 (this file) follows a third review, which found remaining ways for
+later information to reach earlier dates in version 2. It changes, and only
+changes:
+
+  * an instrument is no longer dropped everywhere because of something that
+    happens to it later: a gap in its dates ends its series at the gap, and a
+    return that does not reconcile is unusable only in windows containing it;
+  * index membership uses the snapshot table itself, so a gap in membership
+    is respected;
+  * the market return and the training population for the magnitude bands
+    use index members as known at each date, not every instrument in the file;
+  * pairs are chosen by a hash of the two tickers (one pair in PAIR_ONE_IN),
+    so whether a pair is in the sample does not depend on which other
+    instruments exist;
+  * predictions are made wherever the features exist, and selections for the
+    trading and pair-selection illustrations are made before any label is
+    looked at. The trading illustration is accounted in cash: simple returns,
+    holdings that drift, cost on the notional actually traded; an instrument
+    that stops trading inside the holding period is carried at zero return
+    and counted;
+  * the sector control is today's classification applied to every date and is
+    labelled retrospective.
+
+As with version 2, the holdout period is the same and has been seen: the
+version 3 holdout is a corrected re-estimate, not a fresh test.
+
 Standard library only, so the design and its tests run anywhere.
 """
 
 import random
 
-DESIGN_VERSION = 2
+DESIGN_VERSION = 3
 COST_BPS_PER_SIDE = 5     # assumed cost of trading one leg once, in basis points of notional
 LOOKBACK = 120            # trading days of history behind every feature
 HORIZON = 20              # label horizon for instrument and relative-return labels
@@ -70,7 +96,7 @@ EMBARGO = 1               # extra rebalance dates dropped beyond those that woul
 STATE_Q = (1001, 1000)    # log-state grid: ten basis points per state
 EVENT_THRESHOLDS = (8, 16, 32)       # states
 QUANT_SCALE = 10**8       # integer return scale for ordinal and count features
-N_PAIRS = 3000            # seeded random sample of pairs
+PAIR_ONE_IN = 58          # a pair is sampled if its ticker hash is 0 modulo this (about 3,000 pairs)
 PAIR_SEED = 20261217
 BOOTSTRAP_BLOCK = 3       # rebalance dates per block (B2, B3, B4)
 PAIR_BOOTSTRAP_BLOCK = 4  # B1: 60-day labels on a 20-day step overlap two dates each way (v1: 6)

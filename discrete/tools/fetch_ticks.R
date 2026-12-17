@@ -61,9 +61,13 @@ for (tk in TICKERS) for (i in seq_along(days)) {
                         size = as.integer(x$size), cond = gsub(",", " ", cc, fixed = TRUE))
       # the decimal string is the exact price only if the print sits on a 1/10000 grid
       off <- sum(abs(x$value - round(x$value, 4)) >= 1e-9)
-      fwrite(out, ft)
-      cat(sprintf("%-18s %s trades %8d%s\n", tk, format(d), nrow(out),
-                  if (off) sprintf("  (%d prints finer than 1/10000)", off) else ""))
+      if (off) {
+        # writing four places would silently round these prints: do not write the file
+        cat(sprintf("%-18s %s NOT WRITTEN: %d prints finer than 1/10000\n", tk, format(d), off))
+      } else {
+        fwrite(out, ft)
+        cat(sprintf("%-18s %s trades %8d\n", tk, format(d), nrow(out)))
+      }
     }
   }
   if (!file.exists(fq)) {

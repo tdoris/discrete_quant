@@ -2,7 +2,11 @@
 
 Inputs are the CSVs written by ``tools/fetch_daily.R``: unadjusted closes (as
 decimal strings), the splits and cash dividends reported for each instrument,
-and Bloomberg's own adjusted closes, used only to validate.
+and Bloomberg's own adjusted closes. The adjusted closes never supply a
+number to a return, but they are not only a check: every return is reconciled
+against them, and where the inputs leave the formula open (several dividends
+on one ex-date) the form that reconciles is the one used. Agreement with the
+vendor series is therefore reconciliation, not independent validation.
 
 The adjusted gross return over day t is
 
@@ -21,6 +25,7 @@ import csv
 import hashlib
 import os
 import subprocess
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from math import isfinite
 from typing import NamedTuple
@@ -45,6 +50,7 @@ class Series(NamedTuple):
     unhandled: list       # (date, type) actions in the window not modelled
     vendor: list = ()     # price multiplier v_t for dates[1:] from Bloomberg's own factor table
     compounded: tuple = ()  # dates whose several dividends are compounded rather than summed
+    ambiguous: tuple = ()   # multi-dividend dates that reconcile under either form (sum is used)
 
 
 def _read(path):
@@ -78,7 +84,8 @@ class AdjustedQuote(NamedTuple):
 def load_adjusted(path):
     """ticker -> {date: AdjustedQuote}.
 
-    Used only to validate; never enters the return calculation. Bloomberg
+    No adjusted close is used as a number in a return; they are what returns
+    are reconciled against (see the module docstring). Bloomberg
     reports adjusted closes to between two and four decimals. Each CSV value
     is a binary float written to 17 significant digits; its shortest decimal
     form is the number Bloomberg reported, and is read exactly. A trailing
@@ -211,31 +218,35 @@ def build_series(ticker, dates, units, actions, factors=(), compound=()):
             unhandled.append((day, "vendor factor and cash dividend on the same date"))
     # an unmodelled action is covered if the vendor table has a factor for its date
     unhandled = [(d, why) for d, why in unhandled if not (d in vendor and why in other_types)]
-    gross, split, dividend, multipliers = [], [], [], []
+    gross, split, dividend, multipliers, used = [], [], [], [], []
     for i in range(1, len(dates)):
         prev = QUANTUM * units[i - 1]
         cur = QUANTUM * units[i]
         s = splits.get(dates[i], Rational(1))
         paid = dividends.get(dates[i], ())
-        if dates[i] in compound and len(paid) > 1:
-            keep = Rational(1)                   # prod (1 - D_i / prev)
-            for d in paid:
-                keep = keep * (prev - d) / prev
-            d = prev * (1 - keep)                # the single dividend with the same effect
-        else:
-            d = sum(paid, Rational(0))
-        if prev - d <= 0 or any(x >= prev for x in paid):
+        if any(x >= prev for x in paid):
             raise ValueError(
-                f"{ticker} {dates[i]}: dividend {d} is not below the prior close {prev}; "
+                f"{ticker} {dates[i]}: a dividend is not below the prior close {prev}; "
                 "the multiplicative adjustment is undefined"
             )
+        total = sum(paid, Rational(0))
+        # the sum can exceed the prior close when no single payment does; only
+        # the per-payment form is defined then
+        if len(paid) > 1 and (dates[i] in compound or total >= prev):
+            keep = Rational(1)                   # prod (1 - D_i / prev)
+            for x in paid:
+                keep = keep * (prev - x) / prev
+            d = prev * (1 - keep)                # the single dividend with the same effect
+            used.append(dates[i])
+        else:
+            d = total
         v = vendor.get(dates[i], Rational(1))
         gross.append(s * cur / ((prev - d) * v))
         split.append(s)
         dividend.append(d)
         multipliers.append(v)
     action_dates = sorted(set(splits) | set(dividends) | (set(vendor) & known))
-    used = tuple(sorted(d for d in compound if len(dividends.get(d, ())) > 1))
+    used = tuple(used)
     return Series(ticker, dates, units, gross, split, dividend, action_dates, sorted(unhandled),
                   multipliers, used)
 
@@ -306,9 +317,17 @@ def load_universe(data_dir):
         # several dividends on one ex-date: if the sum does not reconcile, try
         # one adjustment factor per payment on exactly those dates
         retry = {d for d, _, _ in bad} & multi_dividend_dates(mine, dates)
+        multi = multi_dividend_dates(mine, dates)
         if retry:
             s = build_series(ticker, dates, units, mine, fac, compound=retry)
             bad = validate(s, adjusted.get(ticker, {}))
+        # dates on which the adjusted series cannot tell the two forms apart
+        open_dates = multi - set(s.compounded) - {d for d, _, _ in bad}
+        if open_dates:
+            other = build_series(ticker, dates, units, mine, fac,
+                                 compound=set(s.compounded) | open_dates)
+            fails = {d for d, _, _ in validate(other, adjusted.get(ticker, {}))}
+            s = s._replace(ambiguous=tuple(sorted(open_dates - fails)))
         universe[ticker] = s
         if bad or s.unhandled:
             failures[ticker] = (bad, s.unhandled)
@@ -341,65 +360,97 @@ def aligned_universe(data_dir):
 class Panel(NamedTuple):
     """An unbalanced, point-in-time panel on one reference calendar."""
     dates: list          # the reference calendar
-    series: dict         # ticker -> Series, validated; its dates are a contiguous slice of ``dates``
+    series: dict         # ticker -> Series; its dates are a contiguous slice of ``dates``
     start: dict          # ticker -> index in ``dates`` of the instrument's first close
     snapshots: list      # index-membership snapshot dates
-    membership: dict     # ticker -> (first snapshot it is in, last snapshot it is in)
+    membership: frozenset  # (ticker, snapshot date) pairs
     excluded: dict       # ticker -> reason it is not in ``series``
+    invalid: dict        # ticker -> calendar indices j whose return (date j to j + 1) is not usable
 
     def available(self, ticker, lo, hi):
-        """True if the instrument has closes on every calendar date index in [lo, hi]."""
+        """True if the instrument has closes on every calendar date index in
+        [lo, hi] and every return between them is usable. Nothing after ``hi``
+        is consulted."""
         a = self.start[ticker]
-        return a <= lo and hi <= a + len(self.series[ticker].dates) - 1
+        if not (a <= lo and hi <= a + len(self.series[ticker].dates) - 1):
+            return False
+        return not any(lo <= j < hi for j in self.invalid.get(ticker, ()))
 
     def member(self, ticker, day):
-        """Index membership as known on ``day``: membership at the latest
+        """Index membership as known on ``day``: membership in the latest
         snapshot on or before it. False before the first snapshot."""
-        known = [s for s in self.snapshots if s <= day]
-        if not known or ticker not in self.membership:
-            return False
-        first, last = self.membership[ticker]
-        return first <= known[-1] <= last
+        i = bisect_right(self.snapshots, day) - 1
+        return i >= 0 and (ticker, self.snapshots[i]) in self.membership
+
+
+def _prefix(s, k):
+    """The first k closes of a series."""
+    last = s.dates[k - 1]
+    keep = lambda items: [x for x in items if (x if isinstance(x, str) else x[0]) <= last]
+    return Series(s.ticker, s.dates[:k], s.units[:k], s.gross[:k - 1], s.split[:k - 1],
+                  s.dividend[:k - 1], keep(s.action_dates), keep(s.unhandled),
+                  list(s.vendor[:k - 1]), tuple(keep(s.compounded)), tuple(keep(s.ambiguous)))
 
 
 def point_in_time_panel(data_dir):
-    """Every validated instrument with its own history, plus what was known
-    about index membership at each date.
+    """Every instrument with its own history, plus what was known about index
+    membership at each date.
 
-    Unlike ``aligned_universe`` this does not require a full history, so
-    instruments that joined, left or stopped trading during the sample are
-    kept for the dates they have. An instrument is left out only if its
-    returns do not validate, or its dates are not a gap-free slice of the
-    reference calendar (the union of all instruments' dates).
+    Unlike ``aligned_universe`` this does not require a full history, and
+    nothing that happens to an instrument later removes its earlier dates:
 
-    Membership comes from ``universe.csv`` (first and last snapshot each
-    instrument appears in, and how many). Snapshots are annual, so membership
-    is known with up to a year's delay; an instrument whose snapshot count
-    shows it left and re-joined is treated as a member throughout that span.
+      * a gap in an instrument's dates (a halt) ends its series there; the
+        closes before the gap are kept;
+      * a return that does not reconcile with the adjusted series, or a date
+        with an unmodelled action, makes that one return unusable
+        (``invalid``); windows that do not contain it are unaffected.
+
+    The reference calendar is the union of all instruments' dates.
+
+    Membership comes from ``membership.csv``, one row per instrument and
+    snapshot. Snapshots are annual, so a change in membership is seen with up
+    to a year's delay. If only ``universe.csv`` is present (first and last
+    snapshot per instrument), an instrument is taken to be a member at every
+    snapshot between the two, which cannot show a gap in membership.
     """
     universe, failures = load_universe(data_dir)
     calendar = sorted({d for s in universe.values() for d in s.dates})
     position = {d: i for i, d in enumerate(calendar)}
-    series, start, excluded = {}, {}, {}
+    series, start, excluded, invalid = {}, {}, {}, {}
     for ticker, s in universe.items():
-        if ticker in failures:
-            excluded[ticker] = "returns do not reconcile with the adjusted series"
-            continue
         a = position[s.dates[0]]
-        if calendar[a:a + len(s.dates)] != s.dates:
-            excluded[ticker] = "dates are not a gap-free slice of the calendar"
+        k = 0
+        while k < len(s.dates) and calendar[a + k] == s.dates[k]:
+            k += 1
+        if k < 2:
+            excluded[ticker] = "fewer than two closes before a gap in its dates"
             continue
-        if len(s.dates) < 2:
-            excluded[ticker] = "fewer than two closes"
-            continue
+        if k < len(s.dates):
+            s = _prefix(s, k)
         series[ticker], start[ticker] = s, a
-    membership, snapshots = {}, set()
-    path = f"{data_dir}/universe.csv"
+        if ticker in failures:
+            bad, unhandled = failures[ticker]
+            marks = set()
+            for day in [d for d, _, _ in bad] + [d for d, _ in unhandled]:
+                e = bisect_left(s.dates, day)        # the first close on or after the date
+                if 1 <= e < len(s.dates):
+                    marks.add(a + e - 1)
+            if marks:
+                invalid[ticker] = tuple(sorted(marks))
+    membership, snapshots = set(), set()
+    path = f"{data_dir}/membership.csv"
     if os.path.exists(path):
         for row in _read(path):
-            membership[row["ticker"]] = (row["first_seen"], row["last_seen"])
+            membership.add((row["ticker"], row["snapshot"]))
+            snapshots.add(row["snapshot"])
+    elif os.path.exists(f"{data_dir}/universe.csv"):
+        rows = list(_read(f"{data_dir}/universe.csv"))
+        for row in rows:
             snapshots.update((row["first_seen"], row["last_seen"]))
-    return Panel(calendar, series, start, sorted(snapshots), membership, excluded)
+        for row in rows:
+            membership.update((row["ticker"], d) for d in snapshots
+                              if row["first_seen"] <= d <= row["last_seen"])
+    return Panel(calendar, series, start, sorted(snapshots), frozenset(membership), excluded, invalid)
 
 
 def factor_rounding_days(data_dir):
@@ -439,7 +490,7 @@ def unconfirmed_actions(data_dir):
 def manifest(data_dir):
     """What a run was computed from: input file hashes and the code commit."""
     lines = []
-    for name in ("unadjusted.csv", "adjusted.csv", "actions.csv", "factors.csv"):
+    for name in ("unadjusted.csv", "adjusted.csv", "actions.csv", "factors.csv", "membership.csv"):
         if not os.path.exists(f"{data_dir}/{name}"):
             continue
         with open(f"{data_dir}/{name}", "rb") as fh:

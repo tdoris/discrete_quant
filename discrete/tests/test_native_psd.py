@@ -173,6 +173,12 @@ class BackendSelectionTests(unittest.TestCase):
             auto.kendall_counts([1.5, 2.5], [1, 2])
         with self.assertRaises(ValueError):
             auto.gram([[1, 2], [1]])
+        # a threshold beyond int64 is answered by the core, and a bad one refused as the core refuses it
+        self.assertEqual(auto.event_count([0, 1], "displacement", 2**63), 0)
+        self.assertEqual(auto.event_count([0, 2**64], "displacement", 2**63), 1)
+        for bad in (0, -1, 1.5):
+            with self.assertRaises((ValueError, StrictTypeError)):
+                auto.event_count([0, 1], "displacement", bad)
 
     @unittest.skipUnless(READY, "needs numpy and the native extensions")
     def test_auto_accepts_numpy_integers_and_survives_overflow(self):

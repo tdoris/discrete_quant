@@ -231,5 +231,60 @@ class StorageTests(unittest.TestCase):
             self.assertEqual((columns, back), (self.table(), manifest))
 
 
+class ReviewRegressionTests(unittest.TestCase):
+    def ladder(self, **kw):
+        return Ladder("cent", Rational(1, 100), "USD", [(0, 1)], **kw)
+
+    def test_rounding_never_changes_currency(self):
+        from discrete.errors import UnitMismatchError
+        r = RulesRegistry()
+        r.add("X", "2020-01-01", self.ladder(), rounding="half_even")
+        with self.assertRaises(UnitMismatchError):
+            r.encode("X", "2020-06-01", Money(100050, Rational(1, 10000), "EUR"))
+
+    def test_rounding_a_price_on_a_finer_quantum(self):
+        for rounding, want in (("down", 1000), ("up", 1001), ("half_even", 1000)):
+            r = RulesRegistry()
+            r.add("X", "2020-01-01", self.ladder(), rounding=rounding)
+            state = r.encode("X", "2020-06-01", Money(10005, Rational(1, 1000), "USD"))   # 10.005
+            self.assertEqual(state.price.units, want)
+        r = RulesRegistry()
+        r.add("X", "2020-01-01", self.ladder(), rounding="half_even")
+        self.assertEqual(r.encode("X", "2020-06-01", Money(10015, Rational(1, 1000), "USD")).price.units, 1002)
+        self.assertEqual(r.encode("X", "2020-06-01", Money(10006, Rational(1, 1000), "USD")).price.units, 1001)
+
+    def test_rounding_at_the_top_of_a_bounded_ladder(self):
+        from discrete.errors import UndefinedError
+        finite = Ladder("finite", Rational(1), "USD", [(0, 10)], max_units=100)
+        self.assertEqual(snap_units(finite, 105, "down"), 100)
+        self.assertEqual(snap_units(finite, 100, "up"), 100)
+        self.assertEqual(snap_units(finite, 95, "up"), 100)
+        self.assertEqual(snap_units(finite, 95, "half_even"), 100)     # tie: index 9 is odd
+        for rounding in ("up", "half_even"):
+            with self.assertRaises(UndefinedError):
+                snap_units(finite, 105, rounding)
+        with self.assertRaises(ValueError):
+            snap_units(finite, 50, "nearest")
+
+    def test_segments_split_on_any_rule_change(self):
+        r = RulesRegistry()
+        r.add("X", "2020-01-01", self.ladder(), rounding="down")
+        r.add("X", "2021-01-01", self.ladder(), rounding="up")
+        r.add("X", "2022-01-01", self.ladder(), lot_size=10, rounding="up")
+        mid = Money(10005, Rational(1, 1000), "USD")
+        runs = list(r.segments("X", [("2020-06-01", mid), ("2021-06-01", mid), ("2022-06-01", mid)]))
+        self.assertEqual([rules.rounding for rules, _ in runs], ["down", "up", "up"])
+        self.assertEqual([rules.lot_size for rules, _ in runs], [1, 1, 10])
+        self.assertEqual([run[0][1].price.units for _, run in runs], [1000, 1001, 1001])
+
+    def test_the_digest_covers_metadata(self):
+        data = dumps({"x": Column("int64", [10, UNDEFINED], scale=100)})
+        self.assertEqual(loads(data)[0]["x"].values, [10, UNDEFINED])
+        for old, new in ((b'"scale":100', b'"scale":200'), (b'"undefined":[1]', b'"undefined":[0]')):
+            self.assertIn(old, data)
+            with self.assertRaises(ValueError):
+                loads(data.replace(old, new))
+
+
 if __name__ == "__main__":
     unittest.main()

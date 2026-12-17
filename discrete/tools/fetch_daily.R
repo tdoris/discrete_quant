@@ -46,6 +46,9 @@ universe <- members %>% group_by(ticker) %>%
   summarise(first_seen = format(min(date)), last_seen = format(max(date)),
             snapshots = n(), .groups = "drop") %>% arrange(ticker)
 write.csv(universe, file.path(OUT, "universe.csv"), row.names = FALSE, quote = TRUE)
+# the membership table itself: first/last dates cannot show a gap in membership
+write.csv(members %>% transmute(ticker, snapshot = format(date)) %>% arrange(snapshot, ticker),
+          file.path(OUT, "membership.csv"), row.names = FALSE, quote = TRUE)
 TICKERS <- universe$ticker
 cat(sprintf("universe: %d instruments across %d snapshots\n", length(TICKERS), length(snaps)))
 

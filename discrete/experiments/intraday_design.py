@@ -34,6 +34,12 @@ statistics of the current half hour?
     sample, with a bootstrap interval that resamples days. With five days in
     a partition that interval is indicative only;
   * the holdout is evaluated once, from a committed tree, and logged.
+
+intraday-v2 differs from intraday-v1 in one respect: sessions end at the
+exchange's actual close. 27 November 2026 closed at 13:00; v1 built buckets
+to 16:00 on that day from late-reported prints (14 training rows). The
+holdout days are the same as v1's and have been seen: v2 is a corrected
+re-estimate.
 """
 
 TICKERS = ("F", "T", "PFE", "INTC", "BAC", "KO", "CSCO", "XOM", "JPM", "DIS")
@@ -45,7 +51,7 @@ BAR_SECONDS = 60
 DISPLACEMENT_TICKS = (2, 4, 8)
 DIRECTIONAL_TICKS = (4, 8)
 BOOTSTRAP_BLOCK = 1
-DESIGN_TAG = "intraday-v1"
+DESIGN_TAG = "intraday-v2"
 
 BASELINE = ["log_rv_1min", "log_rv_5min", "log_mean_abs_return", "log_prints", "log_spread"]
 CONTROLS = ["earlier_days_label", "log_price"]          # plus one indicator per bucket

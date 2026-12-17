@@ -1,11 +1,15 @@
 # discrete — exact integer/rational core
 
-Experimental. Implements the Track A "exact core" (weeks 2–3) of the
-*Discrete Market Geometry* technical reference, v0.1: returns, moments,
-correlation and volatility with no binary floating point inside the core.
+Experimental. Implements the *Discrete Market Geometry* technical reference,
+v0.1: returns, moments, correlation, risk, path statistics, event clocks and
+finite-state dynamics with no binary floating point inside the core, and the
+studies and walk-forward experiments that compare them with float64 baselines
+on real daily and intraday data.
 
-Pure standard library, Python 3.12. This is the reference oracle, written for
-clarity rather than speed.
+Results are in [REPORT.md](REPORT.md).
+
+The core is pure standard library, Python 3.12: the reference oracle, written
+for clarity. Optional C++ kernels in `native/` return identical results faster.
 
 | Module | Contents | Reference |
 |---|---|---|
@@ -24,13 +28,20 @@ clarity rather than speed.
 | `paths.py` | `PathStats` (total and quadratic variation, efficiency, reversals, jump histogram, drawdown, dwell), tick, money and log coordinates | §6 |
 | `clocks.py` | Displacement, virtual-crossing and directional-change clocks, `event_stream`, `event_spectrum`, `JointDisplacementClock` | §7 |
 | `dynamics.py` | `TransitionCounts`, `TransitionMatrix` (exact powers, certified fixed-point bounds, stationary distribution), `HoldingTimes`, graph Laplacians and polynomial filters, word and subsequence counts | §8 |
-| `experiments/design.py` | Frozen design of the Track B walk-forward experiments: horizons, partitions, feature sets, endpoints, bootstrap | §11 |
-| `experiments/run.py` | Runs B1–B4 on the real panel; the holdout only with `--holdout` | §11 B1–B4 |
+| `registry.py` | `RulesRegistry`: effective-dated ladders, lot sizes, rounding conventions and corporate actions, with a version digest; `snap_units`, `decimal_ladder` | §2, §12 |
+| `storage.py` | Exact columnar files (`Column`, `write_table`, `read_table`) with undefined values kept separate; `run_manifest` | §12 |
+| `intraday.py` | Trade ticks as exact integer paths: eligibility by condition code, ladder membership, tick coordinates through the registry | §2, §6 |
+| `real_intraday.py` | Tick-path geometry, event clocks and tick-direction dynamics on intraday data | §6–8 |
+| `experiments/design.py` | Frozen design (version 2) of the Track B walk-forward experiments: horizons, partitions, feature sets, endpoints, bootstrap | §11 |
+| `experiments/run.py` | Runs B1–B4 on the point-in-time panel, with sector and liquidity controls, turnover and a cost assumption; the holdout only with `--holdout`, from a committed tree, logged in `experiments/holdout_runs.txt` | §11 B1–B4 |
+| `experiments/intraday_design.py`, `intraday_run.py` | Frozen intraday experiment I1: next half hour's realised volatility from calendar-bar baselines with tick-path statistics added | §11 |
 | `native/` | C++ extensions, each tested for equality against the Python core. `_kernels`: 128-bit overflow-checked moments, Gram matrix, Kendall counts, path statistics, event counts. `psd.py`: the exact PSD test two ways, GMP Bareiss (`psd_check_gmp`) and multi-modular with exact certification (`psd_check_modular`), plus big-integer pair moments. `bench.py` compares them. Build with `sh discrete/native/build.sh` | §4–7, §9 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `real_dynamics.py` | Direction-state Markov models on real daily data: exact transitions, run lengths, out-of-sample order comparison | §8 |
 | `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
 | `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
+| `tools/fetch_reference.R` | Bloomberg adjustment factors, GICS sectors and daily volume for a fetched directory | §11 |
+| `tools/fetch_ticks.R` | Trade ticks and one-minute quotes through the Bloomberg terminal tunnel | §11 |
 
 The specification is in `reference/` (original `.docx` and a plain-text
 conversion).
@@ -87,20 +98,35 @@ For real daily data:
 ```
 # needs streamline and Bloomberg; arguments: index, output directory, start, end
 Rscript discrete/tools/fetch_daily.R "SPX Index" discrete/data_sp500
+Rscript discrete/tools/fetch_reference.R discrete/data_sp500   # factors, sectors, volume
 uv venv discrete/.venv --python 3.12
 uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
 sh discrete/native/build.sh                           # optional C++ kernels; needs g++
 discrete/.venv/bin/python -m discrete.real_parity discrete/data_sp500 5000 5000
 discrete/.venv/bin/python -m discrete.real_paths  discrete/data_sp500
 discrete/.venv/bin/python -m discrete.real_dynamics discrete/data_sp500
-discrete/.venv/bin/python -m discrete.real_risk   discrete/data_sp500   # long
+discrete/.venv/bin/python -m discrete.real_risk   discrete/data_sp500
+discrete/.venv/bin/python -m discrete.experiments.run discrete/data_sp500        # add --holdout once
+# intraday: needs the Bloomberg terminal tunnel on localhost:8194
+Rscript discrete/tools/fetch_ticks.R discrete/data_ticks 20 2026-12-16
+discrete/.venv/bin/python -m discrete.real_intraday discrete/data_ticks
+discrete/.venv/bin/python -m discrete.experiments.intraday_run discrete/data_ticks
 ```
 
 The universe is point-in-time: every member of the index at each year start in
-the window and at the end date. The studies then use a balanced panel, the
-instruments that pass validation and share the full calendar. Instruments with
-a shorter history, or whose returns do not reconcile with Bloomberg's adjusted
-series (spin-offs and other unmodelled actions), are counted and left out.
+the window and at the end date. The four exact-against-float studies use a
+balanced panel, the instruments that pass validation and share the full
+calendar. The walk-forward experiments use `point_in_time_panel`: every
+validated instrument for the dates it has, with index membership as known at
+each date.
+
+Returns are rebuilt exactly from splits and cash dividends. Where an action has
+no exact description (a spin-off, a rights issue) the return uses Bloomberg's
+printed adjustment factor from `factors.csv` and is flagged in
+`Series.vendor`. Several dividends on one ex-date are summed or compounded
+according to which form reconciles with the adjusted series; the choice is in
+`Series.compounded`. Instruments whose returns still do not reconcile are
+counted and left out.
 The two numbers after the directory in `real_parity` are how many randomly
 sampled pairs to use for the full sample and for the 60-day windows; omit them
 for every pair.
@@ -111,5 +137,6 @@ research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-The effective-dated rules registry; intraday data; factor and sector controls,
-turnover and cost assumptions in the walk-forward experiments.
+Order-book and queue states; rule history before the sample (the registry
+holds the current US equity ladder only); historical sector classifications;
+delisting returns; costs beyond a flat per-leg assumption.

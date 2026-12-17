@@ -307,7 +307,7 @@ class CorporateActionModelTests(unittest.TestCase):
         t = self.series([], [Factor("2024-01-06", R(9, 10), False)])
         self.assertEqual(t.unhandled, [])                        # outside the series: ignored
         with self.assertRaises(ValueError):
-            self.series([("2024-01-02", "Regular Cash", R(60)), ("2024-01-02", "Special Cash", R(50))])
+            self.series([("2024-01-02", "Regular Cash", R(100)), ("2024-01-02", "Special Cash", R(50))])
 
     def test_factor_file_and_point_in_time_panel(self):
         with tempfile.TemporaryDirectory() as d:
@@ -335,7 +335,7 @@ class CorporateActionModelTests(unittest.TestCase):
             panel = point_in_time_panel(d)
             self.assertEqual(panel.dates, full)
             self.assertEqual(sorted(panel.series), ["A", "B", "D"])
-            self.assertIn("gap-free", panel.excluded["C"])
+            self.assertIn("gap", panel.excluded["C"])            # one close, then a gap
             self.assertEqual((panel.start["A"], panel.start["B"], panel.start["D"]), (0, 1, 0))
             self.assertTrue(panel.available("A", 0, 3))
             self.assertFalse(panel.available("B", 0, 2))
@@ -349,6 +349,67 @@ class CorporateActionModelTests(unittest.TestCase):
             self.assertFalse(panel.member("D", "2024-01-04"))
             self.assertFalse(panel.member("A", "2023-12-31"))
             self.assertFalse(panel.member("Z", "2024-01-02"))
+
+    def _panel_dir(self, d, adjusted_last="103.0001", gap=False, membership=None):
+        full = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
+        def w(name, text):
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        rows, adj = ["ticker,date,close"], ["ticker,date,close"]
+        for t in ("A", "B"):
+            for i, day in enumerate(full):
+                if gap and t == "A" and i == 4:
+                    continue
+                rows.append(f"{t},{day},{100 + i}.0000")
+                last = t == "A" and i == 5
+                adj.append(f"{t},{day},{adjusted_last if last else f'{100 + i}.0001'}")
+        w("unadjusted.csv", "\n".join(rows) + "\n")
+        w("adjusted.csv", "\n".join(adj) + "\n")
+        w("actions.csv", '"ticker","ex_date","type","amount"\n')
+        w("universe.csv", '"ticker","first_seen","last_seen","snapshots"\n'
+                          '"A","2024-01-01","2024-01-05",2\n"B","2024-01-01","2024-01-05",3\n')
+        if membership:
+            w("membership.csv", '"ticker","snapshot"\n' + "".join(f'"{t}","{s}"\n' for t, s in membership))
+        return full
+
+    def test_a_later_failure_or_gap_does_not_remove_earlier_dates(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._panel_dir(d, adjusted_last="150.0000")          # A's last return will not reconcile
+            p = point_in_time_panel(d)
+            self.assertEqual(sorted(p.series), ["A", "B"])
+            self.assertEqual(p.invalid, {"A": (4,)})
+            self.assertTrue(p.available("A", 0, 4))               # earlier windows untouched
+            self.assertFalse(p.available("A", 2, 5))
+            self.assertTrue(p.available("B", 2, 5))
+        with tempfile.TemporaryDirectory() as d:
+            self._panel_dir(d, adjusted_last="105.0001", gap=True)
+            p = point_in_time_panel(d)
+            self.assertEqual(len(p.series["A"].dates), 4)         # kept up to the gap
+            self.assertEqual(len(p.series["A"].gross), 3)
+            self.assertTrue(p.available("A", 0, 3))
+            self.assertFalse(p.available("A", 0, 4))
+
+    def test_membership_gaps_are_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._panel_dir(d, adjusted_last="105.0001", membership=[
+                ("A", "2024-01-01"), ("A", "2024-01-05"),         # A is out at the middle snapshot
+                ("B", "2024-01-01"), ("B", "2024-01-03"), ("B", "2024-01-05")])
+            p = point_in_time_panel(d)
+            self.assertEqual(p.snapshots, ["2024-01-01", "2024-01-03", "2024-01-05"])
+            self.assertTrue(p.member("A", "2024-01-02"))
+            self.assertFalse(p.member("A", "2024-01-03"))
+            self.assertFalse(p.member("A", "2024-01-04"))
+            self.assertTrue(p.member("A", "2024-01-08"))
+            self.assertTrue(p.member("B", "2024-01-04"))
+
+    def test_a_sum_above_the_prior_close_falls_back_to_the_per_payment_form(self):
+        acts = [("2024-01-02", "Regular Cash", R(60)), ("2024-01-02", "Special Cash", R(60))]
+        s = build_series("X", ["2024-01-01", "2024-01-02"], [1000000, 160000], acts)
+        self.assertEqual(s.gross, [R(1)])                         # 100 * 0.4 * 0.4 = 16
+        self.assertEqual(s.compounded, ("2024-01-02",))
+        with self.assertRaises(ValueError):
+            build_series("X", ["2024-01-01", "2024-01-02"], [1000000, 160000],
+                         [("2024-01-02", "Regular Cash", R(100))])
 
 
 if __name__ == "__main__":

@@ -153,9 +153,10 @@ def event_count(path, kind, threshold):
     """Number of events of one clock over a path with no session resets."""
     if not (_NUMPY and isinstance(path, np.ndarray) and path.dtype == np.int64):
         path = _plain_ints(path)
-    if _KERNELS:
+    spec = ClockSpec(kind, threshold)           # validates kind and threshold as the core does
+    if _KERNELS and threshold < (1 << 63):      # a larger threshold does not fit the kernel's int64
         try:
             return _event_count(path, kind, threshold)
         except OverflowError:
             pass
-    return sum(1 for _ in event_stream(enumerate(int(k) for k in path), ClockSpec(kind, threshold)))
+    return sum(1 for _ in event_stream(enumerate(int(k) for k in path), spec))

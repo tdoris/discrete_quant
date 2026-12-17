@@ -128,6 +128,14 @@ def _payload(column):
     return b"".join(encode_rational(v) for v in defined)
 
 
+def _digest(header, body):
+    """Digest of the values AND of everything that gives them meaning: kinds,
+    scales, row count, which rows are undefined, and the manifest."""
+    meta = {k: v for k, v in header.items() if k != "sha256"}
+    text = json.dumps(meta, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(text + b"\0" + body).hexdigest()
+
+
 def dumps(columns, manifest=None):
     """Serialise ``{name: Column}`` (and an optional manifest dict) to bytes."""
     lengths = {len(c.values) for c in columns.values()}
@@ -144,7 +152,7 @@ def dumps(columns, manifest=None):
             "name": name, "kind": column.kind, "scale": column.scale, "bytes": len(data),
             "undefined": [i for i, v in enumerate(column.values) if v is UNDEFINED]})
         body += data
-    header["sha256"] = hashlib.sha256(body).hexdigest()
+    header["sha256"] = _digest(header, body)
     head = json.dumps(header, sort_keys=True, separators=(",", ":")).encode()
     return MAGIC + struct.pack(">I", len(head)) + head + body
 
@@ -157,8 +165,8 @@ def loads(data):
     start = len(MAGIC) + 4
     header = json.loads(data[start:start + size])
     body = data[start + size:]
-    if hashlib.sha256(body).hexdigest() != header["sha256"]:
-        raise ValueError("payload does not match its recorded digest")
+    if _digest(header, body) != header.get("sha256"):
+        raise ValueError("table does not match its recorded digest")
     columns, pos = {}, 0
     for spec in header["columns"]:
         chunk = body[pos:pos + spec["bytes"]]

@@ -111,5 +111,44 @@ class IntradayTests(unittest.TestCase):
             I.partitions(["a"])
 
 
+@unittest.skipUnless(READY, "needs numpy and pandas")
+class SessionBoundaryTests(unittest.TestCase):
+    def test_early_close_ends_the_session(self):
+        from discrete.intraday import session_bounds
+        day = "2026-11-27"                                   # closes at 13:00 New York
+        o, c = session_bounds(day)
+        self.assertEqual(c - o, 3 * 3600 + 1800)
+        self.assertEqual(session_bounds("2026-11-18")[1] - session_bounds("2026-11-18")[0], 23400)
+        with tempfile.TemporaryDirectory() as d:
+            rows = [(o - 5, "10.0000", 100, ""), (o, "10.0000", 100, ""), (o + 60, "10.0100", 100, ""),
+                    (c - 1, "10.0200", 100, ""), (c, "10.0300", 100, ""), (c + 4000, "10.0900", 100, ""),
+                    (c + 4100, "10.0500", 100, "")]
+            quotes = [(o + 60 * k, "10.0000", "10.0100") for k in range(390)]
+            with gzip.open(os.path.join(d, f"trades_X_{day}.csv.gz"), "wt") as fh:
+                fh.write("time,price,size,cond\n" + "".join(f"{t},{p},{n},{k}\n" for t, p, n, k in rows))
+            with gzip.open(os.path.join(d, f"quotes_X_{day}.csv.gz"), "wt") as fh:
+                fh.write("time,bid,ask\n" + "".join(f"{t},{b},{a}\n" for t, b, a in quotes))
+            path = session_files(d)["X", day]
+            registry = us_equity_registry(day)
+            s = load_session(path, "X", day, registry)
+            self.assertEqual((s.prints, s.eligible, s.close_time), (3, 3, c))
+            self.assertEqual(s.units.tolist(), [100000, 100100, 100200])
+            q = load_quotes(path.replace("trades_", "quotes_"), day)
+            self.assertEqual(len(q[0]), 210)
+            buckets = bucket_features(s, q, registry)
+            self.assertTrue(np.isfinite(buckets[0]["log_rv_1min"]))
+            for b in buckets[7:]:                            # 13:00 onwards: no session, no features
+                self.assertTrue(all(np.isnan(v) for v in b.values()))
+
+    def test_markov_orders_are_scored_on_the_same_moves(self):
+        from discrete.real_intraday import ORDERS, direction_counts
+        moves = np.array([1, -1, 0, 1, 1, -1, 1, -1, -1, 1])
+        totals = {order: int(direction_counts(moves, order).sum()) for order in ORDERS}
+        self.assertEqual(set(totals.values()), {9 - max(ORDERS)})
+        # order 1 by hand on the scored suffix: directions 1 0 1 1 0 1 0 0 1, targets from index 3
+        self.assertEqual(direction_counts(moves, 1).tolist(), [[1, 2], [2, 1]])
+        self.assertEqual(len(direction_counts(np.array([1, -1]), 2)), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

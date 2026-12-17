@@ -33,6 +33,17 @@ from .registry import RulesRegistry, decimal_ladder
 QUANTUM = Rational(1, 10000)
 NOT_LAST_SALE = frozenset({"OL", "AP", "4", "7", "V", "FT", "CS"})
 US_EQUITY = "US equity, sub-penny rule"
+REGULAR_CLOSE = "16:00"
+# Sessions that close early (New York time). Extend this with the exchange
+# calendar when the sample is extended: a day missing from it is treated as a
+# full session.
+EARLY_CLOSES = {"2026-11-27": "13:00", "2026-12-24": "13:00"}
+
+
+def session_bounds(day):
+    """(open, close) of the regular session as epoch seconds; the close is exclusive."""
+    stamp = lambda clock: int(pd.Timestamp(f"{day} {clock}", tz="America/New_York").timestamp())
+    return stamp("09:30"), stamp(EARLY_CLOSES.get(day, REGULAR_CLOSE))
 
 
 def us_equity_registry(effective_from):
@@ -53,9 +64,10 @@ class Session(NamedTuple):
     units: np.ndarray       # int64 price in 1/10000 dollars, eligible prints
     size: np.ndarray        # int64 shares
     on_ladder: np.ndarray   # bool: the print is a state of the quoting ladder
-    prints: int             # all prints in the file
-    eligible: int           # prints eligible to set the last sale
+    prints: int             # all prints in the file inside the regular session
+    eligible: int           # of those, prints eligible to set the last sale
     open_time: int          # 09:30 New York as epoch seconds
+    close_time: int = 0     # end of the regular session (exclusive); earlier on half days
 
 
 def _units(prices):
@@ -91,10 +103,11 @@ def load_session(path, ticker, day, registry=None):
     steps = np.array([w for _, w in ladder.bands], dtype=np.int64)
     band = np.searchsorted(starts, units, side="right") - 1
     on = (band >= 0) & ((units - starts[np.maximum(band, 0)]) % steps[np.maximum(band, 0)] == 0)
-    open_time = int(pd.Timestamp(f"{day} 09:30", tz="America/New_York").timestamp())
-    keep = eligible
+    open_time, close_time = session_bounds(day)
+    inside = (time >= open_time) & (time < close_time)     # late reports after an early close are dropped
+    keep = eligible & inside
     return Session(ticker, day, time[keep], units[keep], df["size"].to_numpy()[keep], on[keep],
-                   len(df), int(eligible.sum()), open_time)
+                   int(inside.sum()), int(keep.sum()), open_time, close_time)
 
 
 def tick_path(session, registry=None):
@@ -112,10 +125,16 @@ def tick_path(session, registry=None):
     return session.time[session.on_ladder], index
 
 
-def load_quotes(path):
-    """One-minute closing bid and ask in 1/10000 dollars: (time, bid, ask)."""
+def load_quotes(path, day=None):
+    """One-minute closing bid and ask in 1/10000 dollars: (time, bid, ask).
+    With ``day``, only bars inside that day's regular session."""
     df = pd.read_csv(path, dtype={"time": np.int64, "bid": str, "ask": str})
-    return df["time"].to_numpy(), _units(df["bid"]), _units(df["ask"])
+    time, bid, ask = df["time"].to_numpy(), _units(df["bid"]), _units(df["ask"])
+    if day is not None:
+        open_time, close_time = session_bounds(day)
+        inside = (time >= open_time) & (time < close_time)
+        time, bid, ask = time[inside], bid[inside], ask[inside]
+    return time, bid, ask
 
 
 def last_in_bars(time, values, start, seconds, count):

@@ -38,6 +38,9 @@ def bucket_features(session, quotes, registry):
         start = session.open_time + b * I.BUCKET_SECONDS
         end = start + I.BUCKET_SECONDS
         row = {name: NAN for name in I.BASELINE + I.DISCRETE + ["log_price"]}
+        if end > session.close_time:                  # the session has closed (half day): no bucket
+            rows.append(row)
+            continue
         lo, hi = np.searchsorted(session.time, [start, end])
         row["log_prints"] = _log(hi - lo)
         if hi - lo >= 2:
@@ -86,7 +89,7 @@ def build(data_dir, days):
             if path is None:
                 raise ValueError(f"no trade file for {ticker} on {day}")
             session = load_session(path, ticker, day, registry)
-            quotes = load_quotes(path.replace("trades_", "quotes_"))
+            quotes = load_quotes(path.replace("trades_", "quotes_"), day)
             out[ticker, day] = bucket_features(session, quotes, registry)
     return out
 
@@ -125,7 +128,7 @@ def main(argv):
     print(f"INTRADAY WALK-FORWARD EXPERIMENT I1, design {I.DESIGN_TAG}"
           + ("  (HOLDOUT EVALUATED)" if holdout else ""))
     if holdout:
-        record_holdout_run(I.DESIGN_TAG)
+        record_holdout_run(I.DESIGN_TAG, repeat="--repeat-holdout" in argv)
     all_days = sorted({d for t, d in session_files(data_dir) if t == I.TICKERS[0]})
     parts = I.partitions(all_days)
     shown = ["train", "validation"] + (["holdout"] if holdout else [])
@@ -187,8 +190,9 @@ def main(argv):
     if json_path:
         files = session_files(data_dir)
         out["manifest"] = run_manifest(
-            datasets={os.path.basename(files[t, d]): file_digest(files[t, d])
-                      for t in I.TICKERS for d in days},
+            datasets={os.path.basename(f): file_digest(f)
+                      for t in I.TICKERS for d in days
+                      for f in (files[t, d], files[t, d].replace("trades_", "quotes_"))},
             rules_version=us_equity_registry(min(days)).version,
             feature_spec={"design": I.DESIGN_TAG, "baseline": I.BASELINE, "controls": I.CONTROLS,
                           "discrete": I.DISCRETE, "bucket_seconds": I.BUCKET_SECONDS,
