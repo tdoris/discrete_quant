@@ -1,0 +1,60 @@
+# discrete — exact integer/rational core
+
+Experimental. Implements the Track A "exact core" (weeks 2–3) of the
+*Discrete Market Geometry* technical reference, v0.1: returns, moments,
+correlation and volatility with no binary floating point inside the core.
+
+Pure standard library, Python 3.12. This is the reference oracle, written for
+clarity rather than speed.
+
+| Module | Contents | Reference |
+|---|---|---|
+| `rational.py` | `Rational`, `Ordering`, `compare_rational`, `div_round_half_even` | §3 |
+| `radical.py` | `RadicalRatio`: signed √ of a rational, exact ordering, certified brackets | §4, §9 |
+| `money.py` | `Money`: integer units of a declared quantum and currency | §2 |
+| `ladder.py` | `Ladder`, `TickState`, `encode_price`, `decode_price`, tick and monetary distance | §2 |
+| `returns.py` | `gross_return`, `net_return`, `ScaledInt`, `quantise_return`, `log_bin`, `log_state` | §3 |
+| `moments.py` | `Moments`, `RollingMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds` | §4, §13 |
+
+## Rules of the core
+
+- Only Python `int` goes in. `float`, `bool` and fixed-width integers such as
+  `numpy.int64` raise `StrictTypeError`; convert with `int(x)` at the boundary.
+- Floats come out only through the explicit `to_float()` methods.
+- Undefined quantities (correlation of a constant series, variance with n < 2,
+  returns from non-positive prices) raise `UndefinedError`. They are never
+  encoded as zero or NaN.
+- Scales, currencies, quanta and ladder versions never mix silently.
+
+## Example
+
+```python
+from discrete import Money, Rational, Moments, net_return, quantise_return, correlation_above
+
+cent = Rational(1, 100)
+r = net_return(Money.parse("100.03", cent, "USD"), Money.parse("100.07", cent, "USD"))
+# Rational(4, 10003)
+x = quantise_return(r, 10**6)          # ScaledInt(400, 1000000)
+
+m = Moments.from_pairs((1, 2, 3, 4, 5), (1, 3, 4, 4, 5))
+m.correlation()                        # exactly 45/sqrt(2300), kept symbolic
+correlation_above(m, Rational(4, 5))   # True, decided in integers
+```
+
+## Tests
+
+From the repository root:
+
+```
+python3 -m unittest discover -s discrete/tests -t .
+```
+
+The suite covers the §13 property list for this layer, using
+`fractions.Fraction` as an independent oracle and the document's worked
+examples as fixtures.
+
+## Not yet built
+
+Stable float64 baselines and the A1 parity report, the portfolio Gram matrix
+and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
+event clocks (§6–7), and the effective-dated rules registry.

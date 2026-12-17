@@ -1,0 +1,54 @@
+"""Discrete Market Geometry: exact integer/rational core (Track A).
+
+Strict mode is the only mode here: no binary floating point inside the core.
+Floats appear only through the explicit ``to_float`` boundary methods.
+"""
+
+from .errors import (
+    DiscreteError,
+    LadderVersionError,
+    OffLadderError,
+    ScaleMismatchError,
+    StrictTypeError,
+    UndefinedError,
+    UnitMismatchError,
+)
+from .ladder import (
+    Ladder,
+    TickState,
+    decode_price,
+    encode_price,
+    monetary_distance,
+    tick_distance,
+)
+from .moments import (
+    BitBounds,
+    Moments,
+    RollingMoments,
+    compare_correlation,
+    compare_correlations,
+    correlation_above,
+    moment_bit_bounds,
+)
+from .money import Money
+from .radical import RadicalRatio
+from .rational import Ordering, Rational, compare_rational, div_round_half_even
+from .returns import (
+    ScaledInt,
+    gross_return,
+    log_bin,
+    log_state,
+    net_return,
+    quantise_return,
+)
+
+__all__ = [
+    "BitBounds", "DiscreteError", "Ladder", "LadderVersionError", "Moments",
+    "Money", "OffLadderError", "Ordering", "RadicalRatio", "Rational",
+    "RollingMoments", "ScaleMismatchError", "ScaledInt", "StrictTypeError",
+    "TickState", "UndefinedError", "UnitMismatchError", "compare_correlation",
+    "compare_correlations", "compare_rational", "correlation_above",
+    "decode_price", "div_round_half_even", "encode_price", "gross_return",
+    "log_bin", "log_state", "moment_bit_bounds", "monetary_distance",
+    "net_return", "quantise_return", "tick_distance",
+]
