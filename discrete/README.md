@@ -19,6 +19,8 @@ clarity rather than speed.
 | `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
 | `realdata.py` | Exact corporate-action-adjusted returns from unadjusted closes, splits and dividends; validation against Bloomberg adjusted closes | §3, §11 |
 | `real_parity.py` | A1 parity on real daily data | §11 A1 |
+| `risk.py` | `GramAccumulator`, exact covariance and portfolio variance, `psd_check`, `shrink`, `solve_exact`, `ols`, `historical_var`, `historical_es`, risk-budget predicates | §9 |
+| `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
 
 The specification is in `reference/` (original `.docx` and a plain-text
@@ -78,6 +80,7 @@ Rscript discrete/tools/fetch_daily.R                 # needs streamline and Bloo
 uv venv discrete/.venv --python 3.12
 uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
 discrete/.venv/bin/python -m discrete.real_parity
+discrete/.venv/bin/python -m discrete.real_risk      # several minutes
 ```
 
 The fetch writes CSVs to `discrete/data/`, which is git-ignored: market data
@@ -86,5 +89,5 @@ research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-The portfolio Gram matrix and risk forms (§9), count tensors and Kendall tau (§5), path statistics and
+Count tensors and Kendall tau (§5), path statistics and
 event clocks (§6–7), and the effective-dated rules registry.
