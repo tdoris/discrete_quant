@@ -24,6 +24,8 @@ clarity rather than speed.
 | `paths.py` | `PathStats` (total and quadratic variation, efficiency, reversals, jump histogram, drawdown, dwell), tick, money and log coordinates | §6 |
 | `clocks.py` | Displacement, virtual-crossing and directional-change clocks, `event_stream`, `event_spectrum`, `JointDisplacementClock` | §7 |
 | `dynamics.py` | `TransitionCounts`, `TransitionMatrix` (exact powers, certified fixed-point bounds, stationary distribution), `HoldingTimes`, graph Laplacians and polynomial filters, word and subsequence counts | §8 |
+| `experiments/design.py` | Frozen design of the Track B walk-forward experiments: horizons, partitions, feature sets, endpoints, bootstrap | §11 |
+| `experiments/run.py` | Runs B1–B4 on the real panel; the holdout only with `--holdout` | §11 B1–B4 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `real_dynamics.py` | Direction-state Markov models on real daily data: exact transitions, run lengths, out-of-sample order comparison | §8 |
 | `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
@@ -107,5 +109,5 @@ research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-The effective-dated rules registry, and the Track B walk-forward experiments
-(§11 B1–B5) that test whether any of these features carry information.
+The effective-dated rules registry; intraday data; factor and sector controls,
+turnover and cost assumptions in the walk-forward experiments.
