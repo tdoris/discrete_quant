@@ -4,6 +4,22 @@ Strict mode is the only mode here: no binary floating point inside the core.
 Floats appear only through the explicit ``to_float`` boundary methods.
 """
 
+from .clocks import (
+    DIRECTIONAL,
+    DISPLACEMENT,
+    VIRTUAL,
+    ClockSpec,
+    DirectionalChangeClock,
+    DirectionalEvent,
+    DisplacementClock,
+    Event,
+    JointDisplacementClock,
+    JointEvent,
+    VirtualCrossingClock,
+    event_spectrum,
+    event_stream,
+    make_clock,
+)
 from .dependence import (
     DIRECTIONS,
     MISSING,
@@ -49,6 +65,7 @@ from .moments import (
     moment_bit_bounds,
 )
 from .money import Money
+from .paths import PathStats, log_coordinates, money_coordinates, tick_coordinates
 from .radical import RadicalRatio
 from .rational import Ordering, Rational, compare_rational, div_round_half_even
 from .risk import (
@@ -78,6 +95,10 @@ from .returns import (
 )
 
 __all__ = [
+    "DIRECTIONAL", "DISPLACEMENT", "VIRTUAL", "ClockSpec", "DirectionalChangeClock",
+    "DirectionalEvent", "DisplacementClock", "Event", "JointDisplacementClock",
+    "JointEvent", "VirtualCrossingClock", "event_spectrum", "event_stream", "make_clock",
+    "PathStats", "log_coordinates", "money_coordinates", "tick_coordinates",
     "DIRECTIONS", "MISSING", "Agreement", "Bands", "CountTable", "CountTensor",
     "Direction", "KendallCounts", "compare_kendall", "compare_mutual_information",
     "direction", "directional_agreement", "kendall_counts", "kendall_tau_b",
