@@ -557,8 +557,9 @@ def relative_geometry(panel, pairs, holdout):
     return out
 
 
-def record_holdout_run():
+def record_holdout_run(tag=None):
     """Refuse to evaluate the holdout from uncommitted code, and keep a record."""
+    tag = tag or f"v{D.DESIGN_VERSION}"
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
                                 text=True, check=True).stdout.strip()
@@ -572,11 +573,11 @@ def record_holdout_run():
     earlier = []
     if os.path.exists(HOLDOUT_LOG):
         with open(HOLDOUT_LOG) as fh:
-            earlier = [line for line in fh if line.split()[:1] == [f"v{D.DESIGN_VERSION}"]]
+            earlier = [line for line in fh if line.split()[:1] == [tag]]
     with open(HOLDOUT_LOG, "a") as fh:
-        fh.write(f"v{D.DESIGN_VERSION} {datetime.datetime.now().isoformat(timespec='seconds')} "
+        fh.write(f"{tag} {datetime.datetime.now().isoformat(timespec='seconds')} "
                  f"commit {commit}\n")
-    print(f"   holdout evaluation number {len(earlier) + 1} of design version {D.DESIGN_VERSION}, "
+    print(f"   holdout evaluation number {len(earlier) + 1} of design {tag}, "
           f"at commit {commit}" + ("" if not earlier else "  (NOT the first: " + "; ".join(
               line.strip() for line in earlier) + ")"))
 

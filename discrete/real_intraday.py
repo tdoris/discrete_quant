@@ -71,6 +71,12 @@ def main(data_dir="discrete/data_ticks"):
     print("INTRADAY TICK PATHS: GEOMETRY, EVENT CLOCKS AND STATE DYNAMICS")
     print(f"   {len(tickers)} instruments, {len(days)} sessions {days[0]} to {days[-1]}, "
           f"{len(files)} instrument-sessions ({len(complete)} instruments have every session)")
+    # every comparison across days needs the same days for every instrument
+    files = {key: path for key, path in files.items() if key[0] in complete}
+    tickers = complete
+    if not tickers:
+        sys.exit("no instrument has every session")
+    print(f"   the study uses the {len(tickers)} instruments with every session")
     digest = file_digest(files[tickers[0], days[0]])[:16]
     print(f"   rules registry version {registry.version}; exact backend: {auto.BACKEND}; "
           f"first file sha256 {digest}")
