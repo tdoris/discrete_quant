@@ -1,0 +1,158 @@
+"""Least squares, ridge regression and certified hybrid solving.
+
+Strict profile: the normal equations are solved exactly in rationals.
+
+Certified hybrid profile: any candidate coefficient vector (for instance
+from a floating-point solver) is accepted as a *proposal*, converted to the
+exact rationals its floats denote, and given a proven error bound from its
+exact residual. For ridge with every coordinate penalised by lam > 0,
+
+    | beta_candidate - beta_exact |^2  <=  r.r / lam^2,
+    r = (G + lam I) beta_candidate - h,
+
+because the smallest eigenvalue of G + lam I is at least lam. With a
+general penalty the caller supplies a lower eigenvalue bound mu, and the
+bound is used only after G + lam P - mu I has been certified positive
+semidefinite.
+"""
+
+from dataclasses import dataclass
+from fractions import Fraction
+
+from ..core import DimensionError, DomainError, Q, from_float_exact
+from ..operators import linalg
+
+
+def design(xs, intercept=True):
+    rows = [[Q(v) for v in row] for row in xs]
+    if not rows:
+        raise DimensionError("no observations")
+    if any(len(r) != len(rows[0]) for r in rows):
+        raise DimensionError("ragged design matrix")
+    return [[Fraction(1)] + r for r in rows] if intercept else rows
+
+
+def normal_equations(xs, ys, intercept=True):
+    """(G, h, yy) = (X^t X, X^t y, y^t y)."""
+    x = design(xs, intercept)
+    y = [Q(v) for v in ys]
+    if len(x) != len(y):
+        raise DimensionError("design and response differ in length")
+    xt = linalg.transpose(x)
+    return linalg.matmul(xt, x), linalg.matvec(xt, y), linalg.dot(y, y)
+
+
+def rss(g, h, yy, beta):
+    """Residual sum of squares from the sufficient statistics."""
+    beta = linalg.vector(beta)
+    return yy - 2 * linalg.dot(h, beta) + linalg.quadratic_form(g, beta)
+
+
+def ols(xs, ys, intercept=True):
+    """Exact least squares. Returns the ``linalg.solve`` result: ``Unique``
+    for a full-rank design, ``AffineFamily`` when regressors are collinear."""
+    g, h, _ = normal_equations(xs, ys, intercept)
+    return linalg.solve(g, h)
+
+
+def _penalty(n, penalise):
+    if penalise is None:
+        return [Fraction(1)] * n
+    p = [Fraction(int(bool(v))) for v in penalise]
+    if len(p) != n:
+        raise DimensionError("one penalty flag per coefficient is required")
+    return p
+
+
+def ridge_system(g, h, lam, penalise=None):
+    """The matrix G + lam P and right-hand side of the ridge equations."""
+    g, h, lam = linalg.matrix(g), linalg.vector(h), Q(lam)
+    if lam < 0:
+        raise DomainError("the ridge penalty must be non-negative")
+    p = _penalty(len(g), penalise)
+    return [[g[i][j] + (lam * p[i] if i == j else 0) for j in range(len(g))]
+            for i in range(len(g))], h
+
+
+def ridge(g, h, lam, penalise=None):
+    """Exact ridge coefficients from the sufficient statistics.
+
+    With lam = a / b this is the integer-friendly system (b G + a P) beta = b h.
+    """
+    a, rhs = ridge_system(g, h, lam, penalise)
+    return linalg.solve(a, rhs)
+
+
+@dataclass(frozen=True)
+class CertifiedCandidate:
+    """A proposed solution with a proven bound on its squared distance
+    from the exact one."""
+
+    beta: tuple
+    residual: tuple
+    error_bound_squared: Fraction
+    exact: bool            # True when the residual is zero
+
+
+def exact_candidate(values):
+    """Turn a proposal into exact rationals: floats become the binary
+    rationals they denote; ints, Fractions and decimal strings pass through."""
+    return [from_float_exact(v) if isinstance(v, float) else Q(v) for v in values]
+
+
+def certify_ridge(g, h, lam, candidate, penalise=None, mu=None):
+    """Bound the error of a candidate ridge solution.
+
+    With every coordinate penalised, mu defaults to lam. Otherwise mu must
+    be given, and it is accepted only if G + lam P - mu I is proven positive
+    semidefinite here.
+    """
+    a, rhs = ridge_system(g, h, lam, penalise)
+    lam = Q(lam)
+    n = len(a)
+    beta = exact_candidate(candidate)
+    if len(beta) != n:
+        raise DimensionError("candidate has the wrong length")
+    if mu is None:
+        if penalise is not None and not all(penalise):
+            raise DomainError("with unpenalised coordinates a lower eigenvalue bound mu is required")
+        mu = lam
+    else:
+        mu = Q(mu)
+        shifted = [[a[i][j] - (mu if i == j else 0) for j in range(n)] for i in range(n)]
+        if not linalg.psd_check(shifted).is_psd:
+            raise DomainError("mu is not a proven lower bound on the smallest eigenvalue")
+    if mu <= 0:
+        raise DomainError("the eigenvalue bound must be positive")
+    r = [x - y for x, y in zip(linalg.matvec(a, beta), rhs)]
+    rr = linalg.dot(r, r)
+    return CertifiedCandidate(tuple(beta), tuple(r), rr / (mu * mu), rr == 0)
+
+
+def float_solve(a, b):
+    """A plain floating-point Gaussian elimination with partial pivoting.
+
+    This is deliberately outside the exact core. It exists to produce
+    candidates for ``certify_ridge`` and similar checks; nothing may rely on
+    its output without one.
+    """
+    n = len(a)
+    m = [[float(x) for x in row] + [float(b[i])] for i, row in enumerate(a)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda i: abs(m[i][c]))
+        if m[piv][c] == 0.0:
+            raise DomainError("float_solve: singular to working precision")
+        m[c], m[piv] = m[piv], m[c]
+        for i in range(c + 1, n):
+            f = m[i][c] / m[c][c]
+            for j in range(c, n + 1):
+                m[i][j] -= f * m[c][j]
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        x[i] = (m[i][n] - sum(m[i][j] * x[j] for j in range(i + 1, n))) / m[i][i]
+    return x
+
+
+def predict(beta, xs, intercept=True):
+    beta = linalg.vector(beta)
+    return [linalg.dot(row, beta) for row in design(xs, intercept)]
