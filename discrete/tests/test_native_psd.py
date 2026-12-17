@@ -157,3 +157,31 @@ class BackendSelectionTests(unittest.TestCase):
             self.assertEqual(auto.event_count(path, kind, 3),
                              sum(1 for _ in event_stream(enumerate(path), ClockSpec(kind, 3))))
         self.assertTrue(auto.BACKEND)
+
+    def test_auto_never_coerces(self):
+        from discrete import StrictTypeError
+        from discrete.native import auto
+        for bad in ([[1.9, 2.1]], [[True, False]], [["1", "2"]]):
+            with self.assertRaises(StrictTypeError):
+                auto.pair_moments(bad, [(0, 0)])
+            with self.assertRaises(StrictTypeError):
+                auto.gram(bad)
+        for f in (auto.path_summary, lambda p: auto.event_count(p, "displacement", 1)):
+            with self.assertRaises(StrictTypeError):
+                f([1.0, 2.0])
+        with self.assertRaises(StrictTypeError):
+            auto.kendall_counts([1.5, 2.5], [1, 2])
+        with self.assertRaises(ValueError):
+            auto.gram([[1, 2], [1]])
+
+    @unittest.skipUnless(READY, "needs numpy and the native extensions")
+    def test_auto_accepts_numpy_integers_and_survives_overflow(self):
+        from discrete.native import auto
+        big = np.full((1, 40), 2**62, dtype=np.int64)        # overflows the 128-bit sums
+        want = GramAccumulator.from_columns([[2**62] * 40])
+        got = auto.gram(big)
+        self.assertEqual((got.n, got.s, got.q), (want.n, want.s, want.q))
+        self.assertTrue(all(type(v) is int for v in got.s))
+        cols = np.array([[3, -4, 5], [1, 2, 3]], dtype=np.int64)
+        self.assertEqual(auto.pair_moments(cols, [(0, 1)]),
+                         [Moments.from_pairs([3, -4, 5], [1, 2, 3])])

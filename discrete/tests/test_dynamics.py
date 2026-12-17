@@ -176,6 +176,47 @@ class TransitionMatrixTests(unittest.TestCase):
         self.assertEqual(absorbing.stationary(), [R(0), R(1)])
 
 
+class ReviewRegressionTests(unittest.TestCase):
+    def test_matrices_with_different_state_order_do_not_multiply(self):
+        a = TransitionMatrix([[R(0), R(1)], [R(1), R(0)]], ("U", "D"))
+        b = TransitionMatrix([[R(1), R(0)], [R(1), R(0)]], ("D", "U"))
+        with self.assertRaises(ValueError):
+            a @ b
+        same = TransitionMatrix([[R(0), R(1)], [R(0), R(1)]], ("U", "D"))   # everything to D
+        self.assertEqual((a @ same).rows, [[R(0), R(1)], [R(0), R(1)]])
+
+    def test_tuple_valued_states(self):
+        states = [("U", "A"), ("D", "A"), ("U", "B")]
+        seq = [states[0], states[1], states[0], states[2], states[1], states[1]]
+        t = TransitionCounts.from_sequence(seq, states)
+        self.assertEqual(t.count(states[0], states[1]), 1)
+        self.assertEqual(t.probability(states[1], states[1]), R(1, 2))
+        m = t.matrix(alpha=R(1))
+        self.assertEqual(m.states, tuple(states))
+        self.assertEqual(m.rows[0][1], R(2, 5))
+        t2 = TransitionCounts.from_sequence(seq, states, 2)
+        self.assertEqual(t2.count((states[0], states[1]), states[0]), 1)
+        self.assertEqual(len(t2.lifted_matrix(R(1))), 9)
+        self.assertGreater(t.likelihood(seq, R(1)), 0)
+
+    def test_power_bounds_stay_bounded_at_a_coarse_scale(self):
+        half = TransitionMatrix([[R(1, 2), R(1, 2)], [R(1, 2), R(1, 2)]])
+        for scale in (1, 3, 10):
+            lo, hi = half.power_bounds(1000, scale)
+            for row_lo, row_hi in zip(lo, hi):
+                for l, h in zip(row_lo, row_hi):
+                    self.assertTrue(0 <= l and h <= scale)
+                    self.assertTrue(R(l, scale) <= R(1, 2) <= R(h, scale))
+
+    def test_none_is_an_ordinary_state_for_holding_times(self):
+        h = HoldingTimes.from_sequence([None, None, "U", None], [None, "U"])
+        self.assertEqual(dict(h.histogram[None]), {2: 1})
+        self.assertEqual(dict(h.histogram["U"]), {1: 1})
+        self.assertEqual((h.jumps.count(None, "U"), h.jumps.count("U", None), h.jumps.count(None, None)),
+                         (1, 1, 0))
+        self.assertEqual(h.censored, [(None, 1)])
+
+
 class HoldingTimeTests(unittest.TestCase):
     def test_runs_censoring_and_jump_chain(self):
         h = HoldingTimes.from_sequence("UUUDDUDDDD", UD)

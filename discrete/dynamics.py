@@ -37,6 +37,14 @@ def _alphabet(alphabet):
     return alphabet
 
 
+def _hashable(x):
+    try:
+        hash(x)
+    except TypeError:
+        return False
+    return True
+
+
 def _positive(x, name):
     require_int(x, name)
     if x <= 0:
@@ -98,7 +106,10 @@ class TransitionCounts:
         return sum(self.context_totals.values())
 
     def _context_of(self, context):
-        context = tuple(context) if self.order > 1 or isinstance(context, (tuple, list)) else (context,)
+        if self.order == 1 and _hashable(context) and context in self._index:
+            context = (context,)              # a single state, which may itself be a tuple
+        else:
+            context = tuple(context) if isinstance(context, (tuple, list)) else (context,)
         if len(context) != self.order:
             raise ValueError(f"context must have {self.order} states")
         for s in context:
@@ -117,8 +128,10 @@ class TransitionCounts:
         additively smoothed (count + alpha) / (total + alpha * |alphabet|),
         defined everywhere and never zero: the form to use out of sample.
         """
-        context = self._context_of(context)
         self._check(symbol)
+        return self._probability(self._context_of(context), symbol, alpha)
+
+    def _probability(self, context, symbol, alpha):
         n, total = self.counts[(context, symbol)], self.context_totals[context]
         if alpha is None:
             if total == 0:
@@ -136,7 +149,7 @@ class TransitionCounts:
         if self.order != 1:
             raise UndefinedError("matrix() is for first-order counts; use lifted_matrix()")
         return TransitionMatrix(
-            [[self.probability(a, b, alpha) for b in self.alphabet] for a in self.alphabet],
+            [[self._probability((a,), b, alpha) for b in self.alphabet] for a in self.alphabet],
             self.alphabet)
 
     def lifted_matrix(self, alpha=None):
@@ -146,7 +159,7 @@ class TransitionCounts:
         rows = [[Rational(0)] * len(ctxs) for _ in ctxs]
         for c in ctxs:
             for s in self.alphabet:
-                rows[pos[c]][pos[(c + (s,))[1:]]] = self.probability(c, s, alpha)
+                rows[pos[c]][pos[(c + (s,))[1:]]] = self._probability(c, s, alpha)
         return TransitionMatrix(rows, ctxs)
 
     def likelihood(self, symbols, alpha):
@@ -162,7 +175,11 @@ class TransitionCounts:
             raise ValueError("start must be at least the model order")
         value = Rational(1)
         for t in range(start, len(symbols)):
-            value = value * self.probability(symbols[t - self.order:t], symbols[t], alpha)
+            self._check(symbols[t])
+            context = tuple(symbols[t - self.order:t])
+            for c in context:
+                self._check(c)
+            value = value * self._probability(context, symbols[t], alpha)
         return value
 
 
@@ -216,6 +233,8 @@ class TransitionMatrix:
         n = len(self)
         if not isinstance(other, TransitionMatrix) or len(other) != n:
             raise StrictTypeError("can only multiply transition matrices of the same size")
+        if other.states != self.states:
+            raise ValueError("transition matrices must list the same states in the same order")
         cols = list(zip(*other.rows))
         return TransitionMatrix(
             [[sum((a * b for a, b in zip(row, col) if a and b), Rational(0)) for col in cols]
@@ -251,8 +270,11 @@ class TransitionMatrix:
         Returns integer matrices (lo, hi) with lo/scale <= T^h <= hi/scale
         entrywise. All entries are non-negative, so rounding every product
         down for ``lo`` and up for ``hi`` keeps the bounds valid at each
-        squaring; integers never exceed about ``scale``^2 regardless of h.
-        The width hi - lo is returned for inspection, not assumed small.
+        squaring. Every entry of a power of a stochastic matrix is at most 1,
+        so upper bounds are capped at ``scale``: stored integers never exceed
+        ``scale`` and intermediates never exceed n * scale^2, whatever h.
+        The width hi - lo is returned for inspection, not assumed small; a
+        coarse scale and a long horizon give wide (still valid) bounds.
         """
         require_int(horizon, "horizon")
         _positive(scale, "scale")
@@ -270,7 +292,7 @@ class TransitionMatrix:
                 line = []
                 for col in cols:
                     s = sum(x * y for x, y in zip(row, col))
-                    line.append(-((-s) // scale) if up else s // scale)
+                    line.append(min(-((-s) // scale), scale) if up else s // scale)
                 out.append(line)
             return out
 
@@ -302,6 +324,8 @@ class TransitionMatrix:
 
 # -- holding times ------------------------------------------------------------
 
+_NO_STATE = object()
+
 class HoldingTimes:
     """Completed runs of each state, and the jump chain between runs.
 
@@ -317,8 +341,9 @@ class HoldingTimes:
         self.histogram = {s: Counter() for s in self.alphabet}   # state -> duration -> runs
         self.censored = []                                       # (state, duration so far)
         self.jumps = TransitionCounts(self.alphabet, 1)          # between distinct runs
-        self._state = None
+        self._state = _NO_STATE                                   # None is a legal symbol
         self._length = self._entered = self._last_time = None
+        self._timed = None
 
     @classmethod
     def from_sequence(cls, symbols, alphabet, times=None):
@@ -342,9 +367,10 @@ class HoldingTimes:
             require_int(time, "time")
             if self._last_time is not None and time < self._last_time:
                 raise ValueError("times must be non-decreasing")
-        if self._state is not None and (time is None) != (self._entered is None):
+        if self._timed is not None and (time is not None) != self._timed:
             raise ValueError("give a time for every observation or for none")
-        if self._state is None:
+        self._timed = time is not None
+        if self._state is _NO_STATE:
             self._state, self._length, self._entered = symbol, 1, time
             self.jumps.update(symbol)
         elif symbol == self._state:
@@ -358,11 +384,12 @@ class HoldingTimes:
 
     def close(self):
         """End the stream: the open run is censored. Also use at a break."""
-        if self._state is not None:
+        if self._state is not _NO_STATE:
             duration = (self._length if self._entered is None
                         else self._last_time - self._entered)
             self.censored.append((self._state, duration))
-        self._state = self._length = self._entered = self._last_time = None
+        self._state = _NO_STATE
+        self._length = self._entered = self._last_time = None
         self.jumps.reset()
 
     reset = close

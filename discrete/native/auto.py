@@ -17,6 +17,7 @@ import os
 
 from .. import dependence, risk
 from ..clocks import ClockSpec, event_stream
+from ..errors import StrictTypeError
 from ..moments import Moments
 from ..paths import PathStats
 
@@ -36,11 +37,31 @@ try:
     _GMP, _MODULAR = _psd.GMP, _psd.MODULAR
 except ImportError:
     _KERNELS = _GMP = _MODULAR = False
+try:
+    import numpy as np
+    _NUMPY = True
+except ImportError:
+    np, _NUMPY = None, False
 
 THREADS = os.cpu_count() or 1
 BACKEND = ("native: " + ", ".join(name for name, ok in (
     ("128-bit kernels", _KERNELS), ("GMP", _GMP), ("multi-modular", _MODULAR)) if ok)
     + f"; {THREADS} threads") if (_KERNELS or _GMP or _MODULAR) else "Python core only"
+
+
+def _plain_ints(values):
+    """Python ints from Python ints or numpy integers. Anything else (floats,
+    bools, strings) is refused exactly as the core refuses it: nothing is
+    truncated on the way to a kernel."""
+    out = []
+    for v in values:
+        if type(v) is int:
+            out.append(v)
+        elif _NUMPY and isinstance(v, np.integer):
+            out.append(int(v))
+        else:
+            raise StrictTypeError(f"expected an int, got {type(v).__name__}")
+    return out
 
 
 def _fits_int64(columns):
@@ -50,8 +71,8 @@ def _fits_int64(columns):
 
 def pair_moments(columns, pairs, lo=0, hi=None):
     """``Moments`` for each (i, j) in ``pairs`` over columns[i][lo:hi]."""
-    columns = [list(c) for c in columns]
-    pairs = [tuple(p) for p in pairs]
+    columns = [_plain_ints(c) for c in columns]
+    pairs = [tuple(_plain_ints(p)) for p in pairs]
     if not pairs:
         return []
     if _KERNELS and _fits_int64(columns):
@@ -66,7 +87,9 @@ def pair_moments(columns, pairs, lo=0, hi=None):
 
 def gram(columns):
     """``GramAccumulator.from_columns``."""
-    columns = [list(c) for c in columns]
+    columns = [_plain_ints(c) for c in columns]
+    if len({len(c) for c in columns}) != 1:
+        raise ValueError("columns must be aligned (same length)")
     m = len(columns)
     if _KERNELS and _fits_int64(columns):
         try:
@@ -102,6 +125,7 @@ def psd_check(matrix):
 
 def kendall_counts(xs, ys):
     """``dependence.kendall_counts`` for integer data."""
+    xs, ys = _plain_ints(xs), _plain_ints(ys)
     if _KERNELS:
         try:
             return _kendall(xs, ys)
@@ -112,6 +136,8 @@ def kendall_counts(xs, ys):
 
 def path_summary(path):
     """v1, v2, move counts, reversals, max jump, drawdown and run-up of a path."""
+    if not (_NUMPY and isinstance(path, np.ndarray) and path.dtype == np.int64):
+        path = _plain_ints(path)
     if _KERNELS:
         try:
             return _path_summary(path)
@@ -125,6 +151,8 @@ def path_summary(path):
 
 def event_count(path, kind, threshold):
     """Number of events of one clock over a path with no session resets."""
+    if not (_NUMPY and isinstance(path, np.ndarray) and path.dtype == np.int64):
+        path = _plain_ints(path)
     if _KERNELS:
         try:
             return _event_count(path, kind, threshold)

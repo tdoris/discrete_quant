@@ -243,6 +243,7 @@ def tick_coordinates(states):
 
 def money_coordinates(states):
     """The same path in money quantum units (edge weights of the ladder)."""
+    states = list(states)     # an iterator must survive the validation pass
     tick_coordinates(states)  # same validation
     return [s.price.units for s in states]
 

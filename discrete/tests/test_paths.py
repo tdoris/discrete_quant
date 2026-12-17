@@ -169,6 +169,9 @@ class CoordinateTests(unittest.TestCase):
         with self.assertRaises(StrictTypeError):
             tick_coordinates([100, 101])
         self.assertEqual(tick_coordinates([]), [])
+        states = [a.encode(usd("1.00")), a.encode(usd("1.05"))]
+        self.assertEqual(money_coordinates(iter(states)), [100, 105])     # iterators are not drained
+        self.assertEqual(tick_coordinates(iter(states)), [100, 101])
 
     def test_log_coordinates_are_anchored(self):
         q = R(101, 100)

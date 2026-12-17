@@ -90,6 +90,25 @@ class NativeKernelTests(unittest.TestCase):
                 want = sum(1 for _ in event_stream(enumerate(path), ClockSpec(kind, h)))
                 self.assertEqual(native.event_count(path, kind, h), want, (kind, h, path))
         self.assertEqual(native.event_count([], DISPLACEMENT, 1), 0)
+
+    def test_int64_extremes_raise_or_are_exact(self):
+        lo, hi = -2**63, 2**63 - 1
+        # the jump is 2^64 - 1; its square does not fit 128 bits
+        with self.assertRaises(OverflowError):
+            native.path_summary([lo, hi])
+        self.assertEqual(native.path_summary([lo, 0])["v2"], 2**126)
+        # more than 2^63 virtual events in one observation, and by accumulation
+        self.assertEqual(native.event_count([lo, hi], VIRTUAL, 1), 2**64 - 1)
+        self.assertEqual(native.event_count([0, hi, 0], VIRTUAL, 1), 2**64 - 2)
+        self.assertEqual(native.event_count([lo, hi, lo, hi], VIRTUAL, 3),
+                         sum(1 for _ in []) + 3 * ((2**64 - 1) // 3))
+        for kind in (DISPLACEMENT, DIRECTIONAL):
+            path = [lo, hi, lo, 0, hi]
+            want = sum(1 for _ in event_stream(enumerate(path), ClockSpec(kind, 7)))
+            self.assertEqual(native.event_count(path, kind, 7), want)
+        from discrete.native import auto
+        s = PathStats.from_path([lo, hi])
+        self.assertEqual(auto.path_summary([lo, hi])["v2"], s.v2)      # falls back to the core
         self.assertEqual(native.path_summary([5])["v1"], 0)
 
 

@@ -31,6 +31,14 @@ static inline void add(i128 &acc, i128 v) {
     if (__builtin_add_overflow(acc, v, &acc)) throw std::overflow_error("128-bit accumulator overflow");
 }
 
+// A difference of two int64 values needs up to 65 bits, so its square does not
+// always fit: the multiplication is checked as well as the addition.
+static inline i128 square(i128 a) {
+    i128 out;
+    if (__builtin_mul_overflow(a, a, &out)) throw std::overflow_error("128-bit product overflow");
+    return out;
+}
+
 // n, sum x, sum y, sum x^2, sum y^2, sum xy
 static py::tuple moments(arr xs, arr ys) {
     auto x = xs.unchecked<1>();
@@ -191,7 +199,7 @@ static py::tuple path_stats(arr path) {
             if (d == 0) ++zero;
             else {
                 i128 a = d < 0 ? -d : d;
-                add(v1, a); add(v2, a * a);
+                add(v1, a); add(v2, square(a));
                 max_jump = std::max(max_jump, a);
                 int64_t s = d > 0 ? 1 : -1;
                 (s > 0 ? up : down)++;
@@ -211,22 +219,22 @@ static py::tuple path_stats(arr path) {
 
 // Event counts of the displacement (0), virtual-crossing (1) and
 // directional-change (2) clocks over one path, with the semantics of clocks.py.
-static int64_t event_count(arr path, int kind, int64_t h) {
+static py::int_ event_count(arr path, int kind, int64_t h) {
     if (h <= 0) throw std::invalid_argument("threshold must be a positive integer");
     auto k = path.unchecked<1>();
     const py::ssize_t n = k.shape(0);
-    if (n == 0) return 0;
-    int64_t events = 0;
+    i128 events = 0;                 // a virtual clock can emit more than 2^63 events
+    if (n == 0) return to_py(events);
     if (kind == 0 || kind == 1) {
         i128 anchor = k(0);
         for (py::ssize_t t = 1; t < n; ++t) {
             i128 d = (i128)k(t) - anchor, a = d < 0 ? -d : d;
             if (a < h) continue;
-            if (kind == 0) { ++events; anchor = k(t); }
+            if (kind == 0) { add(events, 1); anchor = k(t); }
             else {
                 i128 steps = a / h;
-                events += static_cast<int64_t>(steps);
-                anchor += (d > 0 ? steps : -steps) * h;
+                add(events, steps);
+                anchor += (d > 0 ? steps : -steps) * h;   // |anchor| stays within the int64 range
             }
         }
     } else if (kind == 2) {
@@ -234,14 +242,14 @@ static int64_t event_count(arr path, int kind, int64_t h) {
         i128 hi = k(0), lo = k(0);
         for (py::ssize_t t = 1; t < n; ++t) {
             i128 v = k(t);
-            if (direction >= 0 && hi - v >= h) { direction = -1; hi = lo = v; ++events; }
-            else if (direction <= 0 && v - lo >= h) { direction = 1; hi = lo = v; ++events; }
+            if (direction >= 0 && hi - v >= h) { direction = -1; hi = lo = v; add(events, 1); }
+            else if (direction <= 0 && v - lo >= h) { direction = 1; hi = lo = v; add(events, 1); }
             else { hi = std::max(hi, v); lo = std::min(lo, v); }
         }
     } else {
         throw std::invalid_argument("kind must be 0 (displacement), 1 (virtual) or 2 (directional)");
     }
-    return events;
+    return to_py(events);
 }
 
 PYBIND11_MODULE(_kernels, mod) {
