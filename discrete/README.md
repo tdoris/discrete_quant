@@ -23,7 +23,9 @@ clarity rather than speed.
 | `dependence.py` | `CountTable`, `CountTensor`, `Bands`, directional agreement, total variation, chi-squared, exact mutual-information comparison, shrunk conditionals, Kendall tau-b | §5 |
 | `paths.py` | `PathStats` (total and quadratic variation, efficiency, reversals, jump histogram, drawdown, dwell), tick, money and log coordinates | §6 |
 | `clocks.py` | Displacement, virtual-crossing and directional-change clocks, `event_stream`, `event_spectrum`, `JointDisplacementClock` | §7 |
+| `dynamics.py` | `TransitionCounts`, `TransitionMatrix` (exact powers, certified fixed-point bounds, stationary distribution), `HoldingTimes`, graph Laplacians and polynomial filters, word and subsequence counts | §8 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
+| `real_dynamics.py` | Direction-state Markov models on real daily data: exact transitions, run lengths, out-of-sample order comparison | §8 |
 | `real_paths.py` | Path statistics and event clocks on real daily data, exact states against float64 | §6–7 |
 | `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
 
@@ -86,6 +88,7 @@ uv venv discrete/.venv --python 3.12
 uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
 discrete/.venv/bin/python -m discrete.real_parity discrete/data_sp500 5000 5000
 discrete/.venv/bin/python -m discrete.real_paths  discrete/data_sp500
+discrete/.venv/bin/python -m discrete.real_dynamics discrete/data_sp500
 discrete/.venv/bin/python -m discrete.real_risk   discrete/data_sp500   # long
 ```
 
@@ -104,6 +107,5 @@ research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-Finite-state dynamics (§8), the
-effective-dated rules registry, and the Track B walk-forward experiments
+The effective-dated rules registry, and the Track B walk-forward experiments
 (§11 B1–B5) that test whether any of these features carry information.
