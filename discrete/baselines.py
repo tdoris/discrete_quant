@@ -94,13 +94,11 @@ def welford(xs, ys):
     return _finish(n, mx, my, sxx, syy, sxy)
 
 
-def _pairwise(xs, ys, lo, hi):
-    """(count, sum_x, sum_y, sxx, syy, sxy) for xs[lo:hi]."""
-    if hi - lo == 1:
-        return 1, xs[lo], ys[lo], 0.0, 0.0, 0.0
-    mid = (lo + hi) // 2
-    m, tx1, ty1, sxx1, syy1, sxy1 = _pairwise(xs, ys, lo, mid)
-    n, tx2, ty2, sxx2, syy2, sxy2 = _pairwise(xs, ys, mid, hi)
+def _combine(left, right):
+    """Chan-Golub-LeVeque combination of two disjoint blocks, each given as
+    (count, sum_x, sum_y, sxx, syy, sxy)."""
+    m, tx1, ty1, sxx1, syy1, sxy1 = left
+    n, tx2, ty2, sxx2, syy2, sxy2 = right
     w = m / (n * (m + n))
     gx = (n / m) * tx1 - tx2
     gy = (n / m) * ty1 - ty2
@@ -112,9 +110,44 @@ def _pairwise(xs, ys, lo, hi):
     )
 
 
+def _pairwise(xs, ys, lo, hi):
+    if hi - lo == 1:
+        return 1, xs[lo], ys[lo], 0.0, 0.0, 0.0
+    mid = (lo + hi) // 2
+    return _combine(_pairwise(xs, ys, lo, mid), _pairwise(xs, ys, mid, hi))
+
+
 def pairwise(xs, ys):
     xs, ys = _as_floats(xs, ys)
     n, tx, ty, sxx, syy, sxy = _pairwise(xs, ys, 0, len(xs))
+    return _finish(n, tx / n, ty / n, sxx, syy, sxy)
+
+
+def _block(xs, ys):
+    f = two_pass(xs, ys)
+    n = f.n
+    if n == 1:
+        return 1, xs[0], ys[0], 0.0, 0.0, 0.0
+    return n, sum(xs), sum(ys), f.var_x * (n - 1), f.var_y * (n - 1), f.cov * (n - 1)
+
+
+def partitioned(xs, ys, cuts, order=None):
+    """A float64 map-reduce: corrected two-pass statistics per block, blocks
+    combined left to right in the given order (default: natural order). This
+    is how a partitioned or parallel job computes the same quantity.
+
+    ``cuts`` are the interior split points; ``order`` is a permutation of the
+    block indices.
+    """
+    xs, ys = _as_floats(xs, ys)
+    bounds = list(zip([0, *cuts], [*cuts, len(xs)]))
+    blocks = [_block(xs[a:b], ys[a:b]) for a, b in bounds]
+    if order is not None:
+        blocks = [blocks[i] for i in order]
+    acc = blocks[0]
+    for b in blocks[1:]:
+        acc = _combine(acc, b)
+    n, tx, ty, sxx, syy, sxy = acc
     return _finish(n, tx / n, ty / n, sxx, syy, sxy)
 
 

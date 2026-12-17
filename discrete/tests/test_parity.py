@@ -98,6 +98,41 @@ class KnifeEdgeTests(unittest.TestCase):
             self.assertLess(float_says_above[name], trials, name)
 
 
+class ReorderingTests(unittest.TestCase):
+    def test_partitioned_float_matches_exact_closely(self):
+        rng = random.Random(26)
+        xs, ys = parity.scenario_daily_returns(rng)
+        m = Moments.from_pairs(xs, ys)
+        for cuts in ([], [1], [125], [10, 20, 249]):
+            f = baselines.partitioned(xs, ys, cuts)
+            self.assertEqual(f.n, 250)
+            self.assertAlmostEqual(f.var_x / m.variance_x().to_float(), 1.0, places=12)
+            self.assertAlmostEqual(f.corr, m.correlation().to_float(), places=12)
+
+    def test_exact_is_order_invariant_and_stable_floats_are_not(self):
+        rng = random.Random(27)
+        xs, ys = parity.scenario_large_offset(rng)
+        r = parity.reordering_study(xs, ys, rng, runs=30)
+        exact = r["exact Moments"]
+        self.assertEqual((exact.distinct, exact.corr_spread, exact.decision_flips), (1, 0.0, 0))
+        for name in ("welford", "pairwise", "partitioned"):
+            p = r[f"float64 {name}"]
+            self.assertGreater(p.distinct, 1, name)
+            self.assertGreater(p.corr_spread, 0.0, name)
+            self.assertLess(p.corr_spread, 1e-6, name)  # small, but not zero
+
+    def test_reordering_alone_flips_a_tied_threshold_decision(self):
+        rng = random.Random(28)
+        flips = {"welford": 0, "pairwise": 0, "partitioned": 0}
+        for _ in range(5):
+            xs, ys = parity.scenario_knife_edge(rng)
+            r = parity.reordering_study(xs, ys, rng, runs=30)
+            self.assertEqual(r["exact Moments"].distinct, 1)
+            for name in flips:
+                flips[name] += r[f"float64 {name}"].decision_flips
+        self.assertGreater(sum(flips.values()), 0)
+
+
 class ReturnsStudyTests(unittest.TestCase):
     def test_quantisation_error_shrinks_with_scale_and_exceeds_float_roundoff(self):
         rng = random.Random(25)

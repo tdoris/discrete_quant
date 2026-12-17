@@ -65,7 +65,8 @@ python3 -m discrete.parity
 ```
 
 Prints float64-versus-exact error on identical integer inputs, float64 and
-quantised returns against exact rational returns, and runtime. Synthetic data
+quantised returns against exact rational returns, how far each computation
+moves under reordering and repartitioning, and runtime. Synthetic data
 only so far.
 
 ## Not yet built

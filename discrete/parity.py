@@ -11,6 +11,9 @@ Two separate questions, kept separate:
    through a stable float algorithm and (b) integer moments of returns
    quantised at scale S. (``returns_study``)
 
+3. Order dependence. Fix the data and change only the order of work: row
+   order, partitioning and merge order. (``reordering_study``)
+
 Errors are measured exactly: a float is converted to the rational it actually
 represents and subtracted from the exact value (or from a certified bracket
 when the exact value is irrational). Only the final error magnitudes are
@@ -230,6 +233,74 @@ def synthetic_price_pair(rng, n=253, start=(10000, 4000)):
     return px, py
 
 
+# -- 3. order dependence ------------------------------------------------------
+
+class OrderSensitivity(NamedTuple):
+    distinct: int             # distinct correlation results (bit patterns)
+    runs: int
+    corr_spread: float        # max - min correlation across runs
+    var_rel_spread: float     # (max - min) / min of var_x across runs
+    decision_flips: int       # thresholds whose decision is not unanimous
+
+
+def reordering_study(xs, ys, rng, runs=50, thresholds=THRESHOLDS):
+    """How much each computation moves when only the ORDER of work changes.
+
+    The data set is fixed. Each run either permutes the rows (single-pass
+    algorithms) or picks a new partition and block order (``partitioned``, a
+    float map-reduce; and the exact accumulator merged the same way). The
+    mathematical answer is identical in every run.
+    """
+    n = len(xs)
+    rows = list(zip(xs, ys))
+    corr = {name: [] for name in (*baselines.ALGORITHMS, "partitioned")}
+    var = {name: [] for name in corr}
+    exact = set()
+    for _ in range(runs):
+        rng.shuffle(rows)
+        px, py = zip(*rows)
+        for name, algo in baselines.ALGORITHMS.items():
+            f = algo(px, py)
+            corr[name].append(f.corr)
+            var[name].append(f.var_x)
+        cuts = sorted(rng.sample(range(1, n), min(n - 1, rng.randint(1, 16))))
+        order = list(range(len(cuts) + 1))
+        rng.shuffle(order)
+        f = baselines.partitioned(xs, ys, cuts, order)
+        corr["partitioned"].append(f.corr)
+        var["partitioned"].append(f.var_x)
+        bounds = list(zip([0, *cuts], [*cuts, n]))
+        merged = Moments()
+        for i in order:
+            a, b = bounds[i]
+            merged.merge(Moments.from_pairs(xs[a:b], ys[a:b]))
+        shuffled = Moments.from_pairs(px, py)
+        exact.add((merged._key(), shuffled._key()))
+    out = {}
+    for name in corr:
+        cs, vs = corr[name], var[name]
+        finite = all(isfinite(c) for c in cs) and all(isfinite(v) and v > 0 for v in vs)
+        flips = sum(len({c > t.to_float() for c in cs}) > 1 for t in thresholds)
+        out[f"float64 {name}"] = OrderSensitivity(
+            distinct=len({repr(c) for c in cs}),
+            runs=runs,
+            corr_spread=max(cs) - min(cs) if finite else float("inf"),
+            var_rel_spread=(max(vs) - min(vs)) / min(vs) if finite else float("inf"),
+            decision_flips=flips,
+        )
+    out["exact Moments"] = OrderSensitivity(len(exact), runs, 0.0, 0.0, 0)
+    return out
+
+
+def run_reordering(seed=20261219, runs=50):
+    out = {}
+    for i, label in enumerate(("daily returns", "large offset (1e9)", "knife edge rho=4/5")):
+        rng = random.Random(seed + i)
+        xs, ys = SCENARIOS[label](rng)
+        out[label] = reordering_study(xs, ys, rng, runs)
+    return out
+
+
 # -- report ------------------------------------------------------------------
 
 def run_scenarios(trials=200, seed=20261217):
@@ -298,8 +369,16 @@ def main():
     print(f"   {'variant':<22}{'vol rel':>9}{'corr abs':>9}")
     for name, p in run_returns_study().items():
         print(f"   {name:<22}{_fmt(p.vol_rel_err):>9}{_fmt(p.corr_abs_err):>9}")
+    print("\n3. Order dependence: one fixed data set, 50 reorderings / repartitionings")
+    print(f"   {'scenario':<22}{'computation':<22}{'distinct':>9}{'corr spread':>12}"
+          f"{'var spread':>11}  decision flips")
+    for label, by_name in run_reordering().items():
+        for name, p in by_name.items():
+            print(f"   {label:<22}{name:<22}{p.distinct:>4} / {p.runs:<3}{_fmt(p.corr_spread):>11}"
+                  f"{_fmt(p.var_rel_spread):>11}  {p.decision_flips} / {len(THRESHOLDS)}")
+            label = ""
     timing, bits, pred_bits = run_timing()
-    print("\n3. Runtime, n = 100,000 pairs, |x| <= 2e6 (pure Python, single run)")
+    print("\n4. Runtime, n = 100,000 pairs, |x| <= 2e6 (pure Python, single run)")
     base = timing["float64 welford"]
     for name, t in timing.items():
         print(f"   {name:<22}{t * 1e3:8.1f} ms   {t / base:5.2f}x welford")
