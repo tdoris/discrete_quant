@@ -5,7 +5,7 @@
 Without ``--holdout`` only the train and validation partitions are
 featurised, labelled and evaluated. ``--holdout`` refuses to run unless the
 ``discrete`` tree is committed, and appends a line to
-``discrete/experiments/holdout_runs.log`` so that every evaluation of the
+``discrete/experiments/holdout_runs.txt`` so that every evaluation of the
 holdout is on record.
 
 For each experiment the report gives, per feature, the mean cross-sectional
@@ -42,7 +42,7 @@ from ..returns import quantise_return
 from . import design as D
 
 NAN = float("nan")
-HOLDOUT_LOG = os.path.join(os.path.dirname(__file__), "holdout_runs.log")
+HOLDOUT_LOG = os.path.join(os.path.dirname(__file__), "holdout_runs.txt")
 warnings.filterwarnings("ignore", category=RuntimeWarning)     # all-NaN rows are expected
 
 
@@ -568,7 +568,7 @@ def record_holdout_run():
         sys.exit("cannot evaluate the holdout: not in a git checkout, so the design cannot be tied to a commit")
     if dirty:
         sys.exit("cannot evaluate the holdout: commit the discrete tree first (including "
-                 "holdout_runs.log from any earlier run), so the design in force is on record:\n" + dirty)
+                 "holdout_runs.txt from any earlier run), so the design in force is on record:\n" + dirty)
     earlier = []
     if os.path.exists(HOLDOUT_LOG):
         with open(HOLDOUT_LOG) as fh:
