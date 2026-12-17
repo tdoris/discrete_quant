@@ -22,6 +22,7 @@ same path can be joined exactly with ``concat``.
 """
 
 from collections import Counter
+from math import floor, gcd, log
 
 from .errors import LadderVersionError, StrictTypeError, UndefinedError
 from .ladder import TickState
@@ -260,3 +261,56 @@ def log_coordinates(prices, q):
             raise StrictTypeError("log_coordinates expects positive Rational prices")
     anchor = prices[0]
     return [log_bin(p / anchor, q) for p in prices]
+
+
+_POWERS = {}       # (base, exponent) -> base ** exponent, shared between paths
+
+
+def _power(base, exponent):
+    key = (base, exponent)
+    value = _POWERS.get(key)
+    if value is None:
+        if len(_POWERS) > 200000:
+            _POWERS.clear()
+        value = _POWERS[key] = base ** exponent
+    return value
+
+
+def _at_least(num, den, a, b, k):
+    """num / den >= (a / b)^k, in integers."""
+    if k >= 0:
+        return num * _power(b, k) >= den * _power(a, k)
+    return num * _power(a, -k) >= den * _power(b, -k)
+
+
+def log_coordinates_from_returns(gross, q):
+    """Anchored discrete-log states of the path whose successive gross returns
+    are ``gross``: ``[0, k_1, k_2, ...]`` with q^k_t <= prod(gross[:t]) < q^(k_t + 1).
+
+    The same values as ``log_coordinates`` of the cumulative products. The
+    level is carried as a reduced fraction; a float logarithm proposes the
+    state, and exact integer comparisons against cached powers of q accept it
+    or move it. The float is only a starting guess: the answer returned is
+    the one the integer comparisons certify.
+    """
+    if not isinstance(q, Rational):
+        raise StrictTypeError("the grid ratio must be a Rational")
+    if q <= 1:
+        raise ValueError("grid ratio q must exceed 1")
+    a, b = q.num, q.den
+    log_q = log(a) - log(b)
+    num, den = 1, 1                 # the level, in lowest terms
+    out = [0]
+    for g in gross:
+        if not isinstance(g, Rational) or g <= 0:
+            raise StrictTypeError("log_coordinates_from_returns expects positive Rational returns")
+        num, den = num * g.num, den * g.den
+        common = gcd(num, den)
+        num, den = num // common, den // common
+        k = floor((log(num) - log(den)) / log_q)
+        while not _at_least(num, den, a, b, k):          # guess too high
+            k -= 1
+        while _at_least(num, den, a, b, k + 1):          # guess too low
+            k += 1
+        out.append(k)
+    return out

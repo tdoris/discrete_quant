@@ -386,5 +386,33 @@ class SpectrumAndJointTests(unittest.TestCase):
             JointDisplacementClock(0, 1)
 
 
+class IncrementalLogStateTests(unittest.TestCase):
+    def test_matches_the_direct_definition(self):
+        import random
+        from discrete import Rational, log_coordinates, log_coordinates_from_returns, StrictTypeError
+        rng = random.Random(3)
+        for q in (Rational(1001, 1000), Rational(10001, 10000), Rational(3, 2)):
+            for _ in range(4):
+                gross = [Rational(rng.randint(900, 1100), rng.randint(900, 1100)) for _ in range(25)]
+                gross += [Rational(1), q, Rational(1) / q, q * q, Rational(1, 3), Rational(7)]
+                rng.shuffle(gross)
+                level, levels = Rational(1), [Rational(1)]
+                for g in gross:
+                    level = level * g
+                    levels.append(level)
+                self.assertEqual(log_coordinates_from_returns(gross, q), log_coordinates(levels, q))
+        q = Rational(11, 10)
+        # exact grid points belong to the state they start: q^k is state k, on the way up and down
+        self.assertEqual(log_coordinates_from_returns([q, q, Rational(1) / q, Rational(1) / (q * q * q)], q),
+                         [0, 1, 2, 1, -2])
+        self.assertEqual(log_coordinates_from_returns([], q), [0])
+        with self.assertRaises(StrictTypeError):
+            log_coordinates_from_returns([1.01], q)
+        with self.assertRaises(StrictTypeError):
+            log_coordinates_from_returns([Rational(0)], q)
+        with self.assertRaises(ValueError):
+            log_coordinates_from_returns([q], Rational(1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ from ..rational import Rational
 from ..real_paths import exact_states
 from ..realdata import QUANTUM, manifest, point_in_time_panel
 from ..returns import quantise_return
+from ..storage import file_digest, run_manifest
 from . import design as D
 
 NAN = float("nan")
@@ -613,6 +614,20 @@ def main(argv):
     results.update(instrument_experiments(panel, holdout))
     results["B4"] = relative_geometry(panel, pairs, holdout)
     if json_path:
+        files = ("unadjusted.csv", "adjusted.csv", "actions.csv", "factors.csv", "universe.csv",
+                 "sectors.csv", "volume.csv")
+        results["manifest"] = run_manifest(
+            datasets={f: file_digest(os.path.join(data_dir, f)) for f in files
+                      if os.path.exists(os.path.join(data_dir, f))},
+            rules_version="none: daily closes in 1/10000 dollars, no quoting ladder",
+            feature_spec={"design_version": D.DESIGN_VERSION, "features": D.FEATURES,
+                          "lookback": D.LOOKBACK, "horizon": D.HORIZON, "pair_horizon": D.PAIR_HORIZON,
+                          "step": D.STEP, "state_q": list(D.STATE_Q), "quant_scale": D.QUANT_SCALE,
+                          "event_thresholds": list(D.EVENT_THRESHOLDS), "pairs": D.N_PAIRS,
+                          "pair_seed": D.PAIR_SEED},
+            timezone="exchange dates (New York)",
+            sessions="one close per trading day; paths run across days by design",
+            partitions={"split": list(D.SPLIT), "embargo": D.EMBARGO, "holdout_evaluated": holdout})
         with open(json_path, "w") as fh:
             json.dump(_plain(results), fh, indent=1)
 

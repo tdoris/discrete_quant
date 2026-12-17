@@ -65,7 +65,11 @@ from .moments import (
     moment_bit_bounds,
 )
 from .money import Money
-from .paths import PathStats, log_coordinates, money_coordinates, tick_coordinates
+from .paths import (
+    PathStats, log_coordinates, log_coordinates_from_returns, money_coordinates, tick_coordinates,
+)
+from .registry import CorporateAction, RuleSet, RulesRegistry, decimal_ladder, snap_units
+from .storage import UNDEFINED, Column, read_table, run_manifest, write_table
 from .radical import RadicalRatio
 from .rational import Ordering, Rational, compare_rational, div_round_half_even
 from .risk import (
@@ -98,7 +102,10 @@ __all__ = [
     "DIRECTIONAL", "DISPLACEMENT", "VIRTUAL", "ClockSpec", "DirectionalChangeClock",
     "DirectionalEvent", "DisplacementClock", "Event", "JointDisplacementClock",
     "JointEvent", "VirtualCrossingClock", "event_spectrum", "event_stream", "make_clock",
-    "PathStats", "log_coordinates", "money_coordinates", "tick_coordinates",
+    "PathStats", "log_coordinates", "log_coordinates_from_returns", "money_coordinates",
+    "tick_coordinates",
+    "CorporateAction", "RuleSet", "RulesRegistry", "decimal_ladder", "snap_units",
+    "UNDEFINED", "Column", "read_table", "run_manifest", "write_table",
     "DIRECTIONS", "MISSING", "Agreement", "Bands", "CountTable", "CountTensor",
     "Direction", "KendallCounts", "compare_kendall", "compare_mutual_information",
     "direction", "directional_agreement", "kendall_counts", "kendall_tau_b",

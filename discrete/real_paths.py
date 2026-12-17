@@ -22,7 +22,7 @@ import pandas as pd
 
 from .clocks import DIRECTIONAL, DISPLACEMENT, VIRTUAL
 from .native import auto
-from .paths import PathStats, log_coordinates
+from .paths import PathStats, log_coordinates_from_returns
 from .rational import Rational
 from .real_parity import describe_panel
 from .realdata import aligned_universe
@@ -33,11 +33,7 @@ THRESHOLDS = (1, 2, 4, 8, 16, 32, 64)
 
 
 def exact_states(gross):
-    level, levels = Rational(1), [Rational(1)]
-    for g in gross:
-        level = level * g
-        levels.append(level)
-    return log_coordinates(levels, Q)
+    return log_coordinates_from_returns(gross, Q)
 
 
 def float_states(levels):

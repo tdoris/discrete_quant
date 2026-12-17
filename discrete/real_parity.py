@@ -120,8 +120,9 @@ def quantised_stats(series, lo, hi, scale, pairs):
 def float_returns(series, lo, hi, subtract_first=True):
     """Float64 returns from the same unadjusted prices and adjustment ratios.
 
-    With G = s*cur/(prev - d): ``subtract_first`` forms G - 1 as
-    (s*cur - (prev - d)) / (prev - d); otherwise as the ratio minus one.
+    With G = s*cur/((prev - d)*v): ``subtract_first`` forms G - 1 as
+    (s*cur - base) / base with base = (prev - d)*v; otherwise as the ratio
+    minus one. v is the vendor factor, 1 on all but a few dates.
     """
     out = {}
     for t, s in series.items():
@@ -129,6 +130,8 @@ def float_returns(series, lo, hi, subtract_first=True):
         for i in range(lo, hi):
             prev, cur = s.units[i] / 10000.0, s.units[i + 1] / 10000.0
             base = prev - s.dividend[i].to_float()
+            if s.vendor and s.vendor[i] != 1:
+                base *= s.vendor[i].to_float()
             top = s.split[i].to_float() * cur
             r.append((top - base) / base if subtract_first else top / base - 1.0)
         out[t] = r

@@ -16,6 +16,7 @@ import numpy as np
 from ..clocks import DIRECTIONAL, DISPLACEMENT
 from ..intraday import load_quotes, load_session, session_files, tick_path, us_equity_registry
 from ..native import auto
+from ..storage import file_digest, run_manifest
 from . import design as D
 from . import intraday_design as I
 from .run import _fmt_ci, _ic, _interval_only, _plain, record_holdout_run
@@ -184,6 +185,18 @@ def main(argv):
         out["endpoint"][label] = {"baseline": base_share, "full": full_share, "reduction": res,
                                   "by_day": [g / n for g, n in zip(gain, null)]}
     if json_path:
+        files = session_files(data_dir)
+        out["manifest"] = run_manifest(
+            datasets={os.path.basename(files[t, d]): file_digest(files[t, d])
+                      for t in I.TICKERS for d in days},
+            rules_version=us_equity_registry(min(days)).version,
+            feature_spec={"design": I.DESIGN_TAG, "baseline": I.BASELINE, "controls": I.CONTROLS,
+                          "discrete": I.DISCRETE, "bucket_seconds": I.BUCKET_SECONDS,
+                          "bar_seconds": I.BAR_SECONDS},
+            timezone="tick times are UTC epoch seconds; sessions are 09:30-16:00 America/New_York",
+            sessions="one regular session per instrument and day; every statistic resets at the open",
+            partitions={"train_days": I.TRAIN_DAYS, "validation_days": I.VALIDATION_DAYS,
+                        "holdout_days": I.HOLDOUT_DAYS, "holdout_evaluated": holdout})
         with open(json_path, "w") as fh:
             json.dump(_plain(out), fh, indent=1)
 
