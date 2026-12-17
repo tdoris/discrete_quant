@@ -1,3 +1,4 @@
 v2 2026-12-17T12:22:09 commit 8023ee34
 intraday-v1 2026-12-17T12:26:33 commit 53bc4242
 v3 2026-12-17T12:52:46 commit fb173c09
+intraday-v2 2026-12-17T12:54:15 commit 4ccd11bc
