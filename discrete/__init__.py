@@ -4,6 +4,23 @@ Strict mode is the only mode here: no binary floating point inside the core.
 Floats appear only through the explicit ``to_float`` boundary methods.
 """
 
+from .dependence import (
+    DIRECTIONS,
+    MISSING,
+    Agreement,
+    Bands,
+    CountTable,
+    CountTensor,
+    Direction,
+    KendallCounts,
+    compare_kendall,
+    compare_mutual_information,
+    direction,
+    directional_agreement,
+    kendall_counts,
+    kendall_tau_b,
+    lagged_table,
+)
 from .errors import (
     DiscreteError,
     LadderVersionError,
@@ -61,6 +78,10 @@ from .returns import (
 )
 
 __all__ = [
+    "DIRECTIONS", "MISSING", "Agreement", "Bands", "CountTable", "CountTensor",
+    "Direction", "KendallCounts", "compare_kendall", "compare_mutual_information",
+    "direction", "directional_agreement", "kendall_counts", "kendall_tau_b",
+    "lagged_table",
     "GramAccumulator", "OlsResult", "PsdResult", "compare_portfolio_variance",
     "diagonal_target", "historical_es", "historical_var", "ols", "psd_check",
     "quadratic_form", "scenario_pnl", "shrink", "solve_exact",

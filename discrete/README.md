@@ -20,6 +20,7 @@ clarity rather than speed.
 | `realdata.py` | Exact corporate-action-adjusted returns from unadjusted closes, splits and dividends; validation against Bloomberg adjusted closes | §3, §11 |
 | `real_parity.py` | A1 parity on real daily data | §11 A1 |
 | `risk.py` | `GramAccumulator`, exact covariance and portfolio variance, `psd_check`, `shrink`, `solve_exact`, `ols`, `historical_var`, `historical_es`, risk-budget predicates | §9 |
+| `dependence.py` | `CountTable`, `CountTensor`, `Bands`, directional agreement, total variation, chi-squared, exact mutual-information comparison, shrunk conditionals, Kendall tau-b | §5 |
 | `real_risk.py` | Portfolio risk parity on real daily data | §11 B5 |
 | `tools/fetch_daily.R` | Pulls the daily inputs through the streamline Bloomberg helpers | §11 |
 
@@ -89,5 +90,6 @@ research baselines; the core and its tests use the standard library alone.
 
 ## Not yet built
 
-Count tensors and Kendall tau (§5), path statistics and
-event clocks (§6–7), and the effective-dated rules registry.
+Path statistics and event clocks (§6–7), finite-state dynamics (§8), the
+effective-dated rules registry, and the Track B walk-forward experiments
+(§11 B1–B5) that test whether any of these features carry information.
