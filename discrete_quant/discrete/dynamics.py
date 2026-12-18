@@ -29,7 +29,7 @@ from ..dcm.operators import linalg
 from ..dcm.scalar import semiring as _semiring
 from ..dcm.structure import graph as _graph
 from .errors import StrictTypeError, UndefinedError
-from .rational import Rational, exact_out, semiring_for
+from .rational import Rational, semiring_for
 from .risk import solve_exact
 from .strict import require_int
 
@@ -442,9 +442,18 @@ def weighted_laplacian(n, edges):
             raise ValueError("edges join two distinct vertices in range")
         if w < 0:
             raise ValueError("edge weights must be non-negative")
-    g = _graph.Graph(range(n), [(i, j, w) for (i, j), w in edges.items() if w], directed=False)
-    integral = all(type(w) is int for w in edges.values())
-    return [[x.numerator if integral else exact_out(x) for x in row] for row in _graph.laplacian(g)]
+    if all(type(w) is int for w in edges.values()):
+        g = _graph.Graph(range(n), [(i, j, w) for (i, j), w in edges.items() if w], directed=False)
+        return [[x.numerator for x in row] for row in _graph.laplacian(g)]
+    # Rational weights: accumulate entry by entry, so an entry no Rational
+    # edge touches stays an int
+    lap = [[0] * n for _ in range(n)]
+    for (i, j), w in edges.items():
+        lap[i][i] += w
+        lap[j][j] += w
+        lap[i][j] -= w
+        lap[j][i] -= w
+    return lap
 
 
 def transition_graph(counts):
@@ -466,12 +475,15 @@ def apply_matrix(matrix, f):
     if any(len(row) != len(f) for row in matrix):
         raise ValueError("matrix and vector sizes differ")
     f = list(f)
-    return [exact_out(x) for x in linalg.matvec(matrix, f, semiring_for(f, *matrix))]
+    if semiring_for(f, *matrix) is _semiring.INTEGER:
+        return linalg.matvec(matrix, f, _semiring.INTEGER)
+    # mixed int / Rational entries: each output keeps the type of its own terms
+    return [sum(a * x for a, x in zip(row, f) if a) for row in matrix]
 
 
 def dirichlet_energy(lap, f):
     """f'Lf = sum over edges of w (f_i - f_j)^2: exact roughness of f."""
-    return exact_out(linalg.dot(list(f), apply_matrix(lap, f)))
+    return sum(a * b for a, b in zip(f, apply_matrix(lap, f)))
 
 
 def polynomial_filter(lap, coefficients, f):

@@ -38,7 +38,16 @@ def div_round_half_even(num, den):
 
 
 def _wrap(f):
-    """A Fraction in lowest terms as a Rational, without a second gcd."""
+    """A Fraction in lowest terms as a Rational, without a second gcd. Only
+    for Fractions built here from validated operands."""
+    return Rational._from_coprime_ints(f.numerator, f.denominator)
+
+
+def _adopt(f):
+    """A foreign Fraction as a Rational. Its components must be Python ints:
+    a Fraction can be built over numpy integers, which overflow silently."""
+    if type(f.numerator) is not int or type(f.denominator) is not int:
+        raise StrictTypeError("a Fraction must hold Python ints to enter exact arithmetic")
     return Rational._from_coprime_ints(f.numerator, f.denominator)
 
 
@@ -94,7 +103,15 @@ class Rational(Fraction):
     def from_fraction(cls, f):
         if not isinstance(f, Fraction):
             raise StrictTypeError("from_fraction expects a Fraction")
-        return f if isinstance(f, Rational) else _wrap(f)
+        return f if isinstance(f, Rational) else _adopt(f)
+
+    @classmethod
+    def from_float(cls, value):
+        raise StrictTypeError("a Rational is never built from a float")
+
+    @classmethod
+    def from_decimal(cls, value):
+        raise StrictTypeError("use from_decimal_str: a Rational is built from ints or exact text")
 
     def as_fraction(self):
         return Fraction(self.numerator, self.denominator)
@@ -142,7 +159,7 @@ class Rational(Fraction):
         if isinstance(other, Rational):
             return other
         if isinstance(other, Fraction):
-            return _wrap(other)
+            return _adopt(other)
         if type(other) is int:
             return _wrap(Fraction(other))
         if isinstance(other, (float, bool)):
@@ -169,6 +186,29 @@ class Rational(Fraction):
     def __rfloordiv__(self, other):
         o = Rational._coerce(other)
         return NotImplemented if o is None else Fraction.__floordiv__(o, self)
+
+    def __divmod__(self, other):
+        o = Rational._coerce(other)
+        if o is None:
+            return NotImplemented
+        q, r = Fraction.__divmod__(self, o)
+        return q, _wrap(r)
+
+    def __rdivmod__(self, other):
+        o = Rational._coerce(other)
+        return NotImplemented if o is None else divmod(o, self)
+
+    def __round__(self, ndigits=None):
+        """Nearest integer (ties to even), or the nearest multiple of
+        10**-ndigits as a Rational."""
+        if ndigits is None:
+            return Fraction.__round__(self)
+        require_int(ndigits, "ndigits")
+        return _wrap(Fraction.__round__(self, ndigits))
+
+    def limit_denominator(self, max_denominator=1000000):
+        require_int(max_denominator, "max_denominator")
+        return _wrap(Fraction.limit_denominator(self, max_denominator))
 
     def __pow__(self, exponent):
         require_int(exponent, "exponent")
@@ -198,6 +238,13 @@ class Rational(Fraction):
     def __reduce__(self):
         return (Rational, (self.numerator, self.denominator))
 
+    def __setstate__(self, state):
+        """Load a pickle written when Rational was a standalone class with
+        ``_num`` and ``_den`` slots."""
+        slots = state[1] if isinstance(state, tuple) else state
+        value = Rational(slots["_num"], slots["_den"])
+        self._numerator, self._denominator = value.numerator, value.denominator
+
     def __repr__(self):
         return f"Rational({self.numerator}, {self.denominator})"
 
@@ -214,12 +261,6 @@ def semiring_for(*collections):
             if type(x) is not int:
                 return _semiring.RATIONAL
     return _semiring.INTEGER
-
-
-def exact_out(x):
-    """A value returned by the foundation, in this package's types: an int
-    stays an int and a Fraction becomes a Rational."""
-    return x if type(x) is int else Rational.from_fraction(x)
 
 
 def compare_rational(a, b):

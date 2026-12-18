@@ -26,7 +26,8 @@ from ..dcm.operators import linalg
 from .errors import StrictTypeError, UndefinedError
 from .moments import Moments
 from .radical import RadicalRatio
-from .rational import Rational, exact_out, semiring_for
+from ..dcm.scalar.semiring import INTEGER
+from .rational import Rational, semiring_for
 from .strict import require_int
 
 
@@ -76,9 +77,13 @@ def quadratic_form(matrix, v):
     """v' M v for an integer (or Rational) square matrix and integer vector."""
     matrix = _checked_matrix(matrix)
     v = _int_vector(v, len(matrix))
-    # the foundation's product in the integer semiring keeps ints as ints
-    sr = semiring_for(*matrix)
-    return exact_out(linalg.dot(v, linalg.matvec(matrix, v, sr)))
+    if semiring_for(*matrix) is INTEGER:
+        # the foundation's product in the integer semiring: ints in, an int out
+        return sum(x * y for x, y in zip(v, linalg.matvec(matrix, v, INTEGER)))
+    # mixed int / Rational entries: sum term by term over the non-zero
+    # weights, so each result has the type its own terms give it
+    m = len(matrix)
+    return sum(v[i] * sum(matrix[i][j] * v[j] for j in range(m) if v[j]) for i in range(m) if v[i])
 
 
 def _integer_matrix(matrix):

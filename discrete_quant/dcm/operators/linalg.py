@@ -126,7 +126,7 @@ def closure(a, sr):
 def dot(u, v):
     if len(u) != len(v):
         raise DimensionError("vectors differ in length")
-    return sum(x * y for x, y in zip(u, v))    # integers in, an integer out
+    return sum((x * y for x, y in zip(u, v)), Fraction(0))
 
 
 def integerise(a):
@@ -303,6 +303,10 @@ def _solve_fraction_free(a, h, budget):
     scaled matrix, so they stay integers of bounded size."""
     n = len(a)
     aug = integerise([a[i] + [h[i]] for i in range(n)])[0]
+    if budget.bits is not None:        # scaling a row to integers creates new numbers
+        for row in aug:
+            for x in row:
+                budget.check(x)
     prev = 1
     for k in range(n):
         swap = next((r for r in range(k, n) if aug[r][k] != 0), None)
@@ -326,7 +330,7 @@ def _solve_fraction_free(a, h, budget):
         acc = Fraction(aug[i][n])
         for j in range(i + 1, n):
             if aug[i][j]:
-                acc -= x[j] * aug[i][j]
+                acc = budget.check(acc - x[j] * aug[i][j])
         x[i] = budget.check(acc / aug[i][i])
         budget.spend()
     return x

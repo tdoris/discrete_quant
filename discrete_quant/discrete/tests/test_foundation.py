@@ -152,5 +152,72 @@ class DelegatedRoutines(unittest.TestCase):
         self.assertIs(type(half[0][0]), Rational)
 
 
+class ReviewOfTheRefactor(unittest.TestCase):
+    """One test for each defect found in review of the move onto dcm."""
+
+    def test_fraction_components_must_be_python_ints(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+        f = Fraction(np.int64(2 ** 62))
+        for call in (lambda: Rational.from_fraction(f), lambda: Rational(1) + f, lambda: Rational(1) == f):
+            with self.assertRaises(StrictTypeError):
+                call()
+
+    def test_comparisons_accept_rational_moments(self):
+        from discrete_quant.discrete import RationalMoments, compare_correlation
+        m = RationalMoments.from_pairs([Rational(1), Rational(2)], [Rational(1), Rational(2)])
+        self.assertIs(compare_correlation(m, 0), Ordering.GREATER)
+        self.assertIs(compare_correlations(m, m), Ordering.EQUAL)
+        flat = RationalMoments.from_pairs([Rational(1), Rational(1)], [Rational(1), Rational(2)])
+        with self.assertRaises(UndefinedError):
+            compare_correlation(flat, 0)
+
+    def test_inherited_fraction_methods_stay_strict(self):
+        r = Rational(7, 2)
+        self.assertEqual(divmod(r, 2), (1, Rational(3, 2)))
+        self.assertIs(type(divmod(r, 2)[1]), Rational)
+        self.assertEqual(divmod(7, Rational(2)), (3, Rational(1)))
+        self.assertEqual((round(r), round(Rational(5, 2))), (4, 2))
+        self.assertIs(type(round(Rational(1, 3), 2)), Rational)
+        self.assertIs(type(Rational(5, 7).limit_denominator(2)), Rational)
+        for call in (lambda: divmod(r, True), lambda: divmod(True, r), lambda: round(r, True),
+                     lambda: round(r, 1) + 0.25, lambda: r.limit_denominator(2.0),
+                     lambda: Rational.from_decimal(True), lambda: Rational.from_float(0.5),
+                     lambda: r // 0.5, lambda: r % 0.5, lambda: 2.0 ** r):
+            with self.assertRaises(StrictTypeError):
+                call()
+
+    def test_mixed_int_and_rational_entries_keep_their_own_types(self):
+        half = Rational(1, 2)
+        out = dynamics.apply_matrix([[1, 0], [0, half]], [2, 0])
+        self.assertEqual([type(x) for x in out], [int, Rational])   # as before the refactor
+        self.assertEqual(out, [2, 0])
+        self.assertIs(type(quadratic_form([[half]], [0])), int)
+        self.assertIs(type(quadratic_form([[half]], [3])), Rational)
+        lap = dynamics.weighted_laplacian(3, {(0, 1): half})
+        self.assertEqual([type(x) for x in lap[2]], [int, int, int])
+        self.assertIs(type(lap[0][0]), Rational)
+
+    def test_empty_products_stay_rational_in_the_foundation(self):
+        from discrete_quant.dcm.learn.lasso import lasso
+        self.assertIs(type(linalg.dot([], [])), Fraction)
+        self.assertIs(type(lasso([], [], 1).objective), Fraction)
+
+    def test_bit_budget_covers_integerisation(self):
+        from discrete_quant.dcm.core import Budget, ResourceLimit
+        a = [[Fraction(4, 3), Fraction(5, 7)], [Fraction(3, 2), Fraction(4, 5)]]
+        self.assertIsInstance(linalg.solve(a, [0, 0], Budget(bits=4)), ResourceLimit)
+        self.assertIsInstance(linalg.solve(a, [0, 0], Budget(bits=64)), linalg.Unique)
+
+    def test_pickles_from_the_standalone_class_still_load(self):
+        import pickle
+        r = Rational.__new__(Rational)
+        r.__setstate__((None, {"_num": 6, "_den": -4}))
+        self.assertEqual((r, type(r)), (Rational(-3, 2), Rational))
+        self.assertEqual(pickle.loads(pickle.dumps(Rational(1, 2))), Rational(1, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

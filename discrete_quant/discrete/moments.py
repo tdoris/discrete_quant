@@ -211,7 +211,7 @@ def _threshold(threshold):
 def _correlation(moments):
     """The foundation's exact correlation object C / sqrt(A B) for a set of
     moments, after this package's own check that it is defined."""
-    moments._need_correlation()
+    moments.correlation()      # Moments and RationalMoments both raise UndefinedError here
     return Correlation(moments.C, moments.A, moments.B)
 
 
