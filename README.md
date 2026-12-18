@@ -5,18 +5,18 @@ numbers, and their application to market data.
 
 | Directory | Contents | Documentation |
 |---|---|---|
-| `dcm/` | Discrete Computational Mathematics: the application-independent foundation (number systems, operators, certificates, probability, statistics, optimisation, learning). Standard library only. | `dcm/README.md` |
-| `discrete/` | The finance package: exact returns, moments, dependence, risk, paths and dynamics on daily and tick data, with experiments. | `discrete/README.md`, `discrete/REPORT.md` |
-| `discrete/reference/` | The two working papers the code implements. | |
+| `discrete_quant/dcm/` | Discrete Computational Mathematics: the application-independent foundation (number systems, operators, certificates, probability, statistics, optimisation, learning). Standard library only. | `discrete_quant/dcm/README.md` |
+| `discrete_quant/discrete/` | The finance package: exact returns, moments, dependence, risk, paths and dynamics on daily and tick data, with experiments. | `discrete_quant/discrete/README.md`, `discrete_quant/discrete/REPORT.md` |
+| `discrete_quant/discrete/reference/` | The two working papers the code implements. | |
 
 `dcm` does not import `discrete`. `discrete` does not yet use `dcm`; the two agree
-where they overlap (`dcm/tests/test_against_discrete.py`).
+where they overlap (`discrete_quant/dcm/tests/test_against_discrete.py`).
 
 ## Tests
 
 ```
-python3 -m unittest discover -s dcm/tests -t .
-python3 -m unittest discover -s discrete/tests -t .
+python3 -m unittest discover -s discrete_quant/dcm/tests -t .
+python3 -m unittest discover -s discrete_quant/discrete/tests -t .
 ```
 
 ## Research environment
@@ -24,9 +24,9 @@ python3 -m unittest discover -s discrete/tests -t .
 The exact cores need no third-party packages. The experiments on market data do:
 
 ```
-uv venv discrete/.venv --python 3.12
-uv pip install --python discrete/.venv/bin/python -r discrete/requirements-research.txt
-bash discrete/native/build.sh        # optional compiled kernels
+uv venv discrete_quant/discrete/.venv --python 3.12
+uv pip install --python discrete_quant/discrete/.venv/bin/python -r discrete_quant/discrete/requirements-research.txt
+bash discrete_quant/discrete/native/build.sh        # optional compiled kernels
 ```
 
-Market data (`discrete/data*`) is not tracked. `discrete/tools/*.R` fetches it.
+Market data (`discrete_quant/discrete/data*`) is not tracked. `discrete_quant/discrete/tools/*.R` fetches it.

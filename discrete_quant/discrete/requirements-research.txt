@@ -1,0 +1,4 @@
+# Research-only dependencies. The exact core (discrete_quant/discrete/*.py) needs none of these.
+numpy
+pandas
+pybind11

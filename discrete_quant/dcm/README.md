@@ -1,0 +1,268 @@
+# dcm — Discrete Computational Mathematics
+
+A reference implementation of the foundation described in Working Paper 02
+(`discrete_quant/discrete/reference/Discrete_Computational_Mathematics_Foundational_Specification.md`).
+It provides exact counterparts of methods that are usually computed with real
+numbers. The package does not depend on any application. It uses only the Python
+standard library.
+
+The package is an exploration of what the discrete forms look like and what they
+cost. It is not a replacement for floating-point libraries and makes no claim
+against them.
+
+## What the package guarantees
+
+- **Values are exact.** Inputs are integers, `fractions.Fraction`, or decimal
+  strings. A `float` or a `bool` used as a number raises `StrictTypeError`.
+  `core.from_float_exact` converts a float to the rational it stores, when that is
+  what the caller wants.
+- **Results say what was established.** A linear system returns `Unique`,
+  `AffineFamily`, `Inconsistent` or `ResourceLimit`. A comparison returns `LESS`,
+  `EQUAL`, `GREATER` or `UNDETERMINED`. No function returns a nearest value in
+  place of an answer it could not establish.
+- **Irrational values are enclosed.** A computable real gives a rational interval
+  of any requested width that contains the true value. Algebraic numbers are
+  compared exactly, including for equality.
+- **Results carry certificates.** `dcm.certify.verify` checks a result against the
+  problem using only multiplication and comparison. It shares no code with the
+  solvers.
+- **Work is bounded on request.** A `Budget(steps, bits, precision)` limits
+  operations, the size of numbers, and the refinement of enclosures. When it runs
+  out the result is `ResourceLimit` or `UNDETERMINED`.
+- **Randomness is explicit.** Sampling consumes bits from a `BitSource`, which can
+  be seeded, recorded and replayed.
+
+## Layout
+
+A module imports only from the layers below it.
+
+| Layer | Package | Contents |
+|---|---|---|
+| L0 | `dcm.core` | Coercion (`Q`, `parse_decimal`), errors, `Ordering`, `Comparison`, `ResourceLimit`, `Budget`, `BitSource` |
+| L1 | `dcm.scalar` | `interval`, `modular` (residues, primes, CRT, rational reconstruction, fixed point, checked machine integers), `qpoly` (rational polynomials, Sturm sequences, root isolation), `algebraic`, `computable` (exp, log, sqrt, sin, cos, pi), `symbolic`, `semiring` |
+| L2 | `dcm.structure` | `tensor` (dense and sparse, named axes, contraction over a semiring), `graph` (incidence, Laplacian, gradient, divergence, energy), `polynomial` (polynomials, truncated series), `weighted` (`Distribution`, `Evidence`, `Cost`), `partition` (partitions, refinement hierarchies), `streams` (multisets, event streams) |
+| L3 | `dcm.operators` | `linalg` (fraction-free elimination, solve, rank, determinant, inverse, null space, characteristic polynomial, definiteness, Smith invariants, semiring products and closures), `modsolve` (multi-modular and Dixon solvers), `spectral`, `calculus` (differences, summation, falling factorials, Newton interpolation), `transform` (Walsh–Hadamard, number-theoretic transform, exact convolution), `combinatorics`, `aggregate` |
+| L3 | `dcm.certify` | `verify` for linear systems, definiteness, and linear programmes |
+| L4 | `dcm.probability` | `space` (finite spaces, standard pmfs), `bayes` (`Belief`, `Urn`), `markov` (`Kernel`), `sampling` (exact uniform, Bernoulli, discrete sampling, shuffles), `inference` (factor elimination, most probable assignment, model counting, `BayesNet` with interventions) |
+| L4 | `dcm.stats` | `sufficient` (`Gram`, regression, correlation comparisons), `rank` (Kendall, Spearman), `exact_tests` (binomial, sign, Fisher, permutation, Clopper–Pearson membership) |
+| L4 | `dcm.information` | `entropy` (entropy, divergence, mutual information in exact form, with comparisons), `coding` (Huffman, Kraft sums, description length) |
+| L4 | `dcm.optimise` | `lp` (exact simplex with dual, Farkas and ray certificates), `search` (integer programmes, knapsack, branch and bound, constraint problems), `qp` (equality-constrained quadratic programmes) |
+| L4 | `dcm.geometry` | `predicates` (orientation, in-circle, intersection, hull, point location), `complex` (simplicial homology with torsion) |
+| L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
+| L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
+
+The package has about 9,400 lines of source and 2,800 lines of tests (194 tests).
+
+## The five contracts
+
+`dcm` exports the interface of section 3 of the specification.
+
+```python
+from fractions import Fraction as F
+from discrete_quant import dcm
+from discrete_quant.dcm import Ordering, Budget
+from discrete_quant.dcm.scalar import computable, symbolic
+from discrete_quant.dcm.scalar.algebraic import sqrt
+
+# solve: every outcome is a distinct type
+dcm.solve([[2, 1], [1, 3]], [1, 2])        # Unique(solution=(1/5, 3/5), prime=...)
+dcm.solve([[1, 2], [2, 4]], [1, 2])        # AffineFamily(particular, basis, rank, prime)
+dcm.solve([[1, 2], [2, 4]], [1, 3])        # Inconsistent(witness)
+
+# compare: exact where the number system allows it
+dcm.compare(sqrt(2) * sqrt(2), 2).ordering                 # Ordering.EQUAL
+r = computable.sqrt(2)
+dcm.compare(r * r, 2, Budget(precision=64)).ordering       # Ordering.UNDETERMINED
+
+# refine: an enclosure of the width asked for
+iv = dcm.refine(symbolic.sqrt(F(17, 23)), F(1, 10**12))    # iv.lo <= value <= iv.hi
+
+# verify: an independent check of a result
+from discrete_quant.dcm.certify import LinearSystem
+dcm.verify(LinearSystem(((2, 1), (1, 3)), (1, 2)), dcm.solve([[2, 1], [1, 3]], [1, 2]))   # Valid()
+
+# aggregate: statistics of disjoint data combine exactly
+from discrete_quant.dcm.stats.sufficient import Gram
+dcm.aggregate(Gram.of([[1, 2], [2, 4]]), Gram.of([[3, 7]])) == Gram.of([[1, 2], [2, 4], [3, 7]])
+```
+
+## Number systems
+
+| Type | Equality | Order | Notes |
+|---|---|---|---|
+| `int`, `Fraction` | exact | exact | The strict profile. |
+| `modular.Mod`, `modular.Fixed` | exact | `Fixed` only | `Fixed` states its scale and rounding rule; `checked` arithmetic raises `Overflow` and never wraps. |
+| `algebraic.Algebraic` | exact | exact | A square-free polynomial and an isolating interval. Closed under `+ − × ÷` and roots. |
+| `computable.Real` | undecidable | by refinement | `enclose(k)` returns an interval of width at most 2⁻ᵏ. `==` raises; use `compare`. |
+| `symbolic.Expr` | structural | via `evaluate` | Evaluates to the most specific of the types above. |
+
+Two algebraic numbers are equal exactly when the greatest common divisor of their
+polynomials has a root in the overlap of their intervals. The test needs no
+resultant.
+
+Symbolic rewrites keep domain restrictions. `sqrt(x) − sqrt(x)` is stored as
+`0·sqrt(x)` and raises `DomainError` at `x = −1`. `sqrt(2) − sqrt(2)` is defined,
+so it reduces to `0`. Where a factor is a computable real, definedness is checked
+to 64 bits and the product stays lazy; a violation smaller than that surfaces
+only when the result is refined.
+
+## Discrete counterparts
+
+| Real-valued method | Discrete form in the package |
+|---|---|
+| Linear solve | Fraction-free elimination; solution as an integer vector over one denominator (`solve_integer`); a prime that witnesses the rank |
+| Determinant, rank, inverse | Bareiss elimination; rank modulo a prime as a certified lower bound |
+| Positive definiteness | A congruence `T M Tᵗ = D` with rational `T`, or an integer vector `v` with `vᵗMv < 0` |
+| Eigenvalues | The characteristic polynomial; eigenvalues as algebraic numbers; the spectral gap compared exactly |
+| Derivative, integral | Difference and summation operators; falling-factorial basis; discrete product rule |
+| Fourier transform, convolution | Walsh–Hadamard and number-theoretic transforms; convolution exact by CRT |
+| Probability | Integer weights over a finite space; conditioning as restriction |
+| Bayes' rule | Multiplication of integer weights; normalisation deferred |
+| Markov chain | Integer kernel with a common row total; `t` steps give weights over `dᵗ` |
+| Sampling | Exact uniform by rejection; discrete sampling by fast loaded dice; entropy consumption counted |
+| Entropy, divergence | A rational `r` and integer `w` with `H = log₂(r) / w`; comparisons by integer powers |
+| Correlation threshold | `25 C² > 16 A B` with integer scatter sums, for `ρ > 4/5` |
+| Hypothesis tests | Exact tail sums; exhaustive or exactly sampled permutation tests |
+| Linear programme | Simplex over rationals with Bland's rule; optimal dual, Farkas vector, or unbounded ray |
+| Ridge regression | Exact solve; a float candidate is accepted with the bound `‖β̂ − β‖² ≤ rᵗr / λ²` |
+| Lasso | Active-set search; the result is accepted only when the optimality conditions hold exactly |
+| Logistic loss | Loss as an enclosure; two models compared, or `UNDETERMINED` |
+| Decision tree, k-means, nearest neighbours | Integer impurity and squared distances; ties broken by a stated rule |
+| Geometry | Orientation and in-circle predicates as integer determinants |
+| Topology | Boundary matrices; Betti numbers and torsion from Smith invariants |
+| Multiscale limit | A hierarchy of partitions with exact coarsening; refinement by apportionment |
+
+## Certificates
+
+| Claim | Certificate | Check |
+|---|---|---|
+| `A x = h` has the unique solution `x` | `x`, and a prime `p` with `rank(A mod p)` equal to the column count | One product; one elimination modulo `p` |
+| The solutions are `x₀ + span(B)` | `x₀`, `B`, and a prime that witnesses both `rank(A)` and the independence of `B` | Products; two eliminations modulo `p` |
+| `A x = h` has no solution | `y` with `yᵗA = 0` and `yᵗh ≠ 0` | Two products |
+| `M` is positive semidefinite | `T`, `D` with `T M Tᵗ = D`, `D` diagonal and non-negative, `T` unit triangular after a permutation | Matrix products |
+| `M` is not positive semidefinite | `v` with `vᵗ M v < 0` | One quadratic form |
+| An LP optimum | Primal `x`, dual `y`, equal objective values | Feasibility of both |
+| An LP is infeasible or unbounded | Farkas vector, or a feasible point and an improving ray | Products and signs |
+
+A rank computed modulo a prime never exceeds the rational rank. The certificate
+therefore proves a lower bound, and the solution proves the matching upper bound.
+
+## Measured cost
+
+`python -m discrete_quant.dcm.bench` prints these tables. The float column is Gaussian
+elimination in plain Python, so both columns run in the same interpreter.
+
+| Task | Rational | Dixon | Multi-modular | Float | Check | Solution bits | Float error |
+|---|---|---|---|---|---|---|---|
+| solve 10×10, entries < 100 | 2.6 ms | 0.6 ms | 1.4 ms | 0.0 ms | 0.4 ms | 69 | 1.3e-15 |
+| solve 20×20 | 19 ms | 3.0 ms | 14 ms | 0.1 ms | 1.8 ms | 149 | 1.2e-15 |
+| solve 40×40 | 203 ms | 19 ms | 205 ms | 0.7 ms | 10 ms | 314 | 1.8e-14 |
+| solve 80×80 | 2,843 ms | 134 ms | 3,160 ms | 4.8 ms | 71 ms | 666 | 2.0e-14 |
+| Hilbert 6×6 | 0.4 ms | | | 0.0 ms | | 13 | 1.9e-10 relative |
+| Hilbert 10×10 | 1.7 ms | | | 0.0 ms | | 23 | 1.9e-04 relative |
+| Hilbert 14×14 | 4.4 ms | | | 0.1 ms | | 33 | 11 relative |
+
+| Task | Time | Size |
+|---|---|---|
+| Definiteness certificate, 20×20 | 11 ms (check 15 ms) | 45,941 bits |
+| Definiteness certificate, 40×40 | 118 ms (check 157 ms) | 409,661 bits |
+| Convolution, length 256, 100-bit entries | direct 5 ms, transform 24 ms | 204 bits per entry |
+| Convolution, length 2048, 100-bit entries | direct 370 ms, transform 235 ms | 205 bits per entry |
+| Lasso, 6 / 12 / 24 coefficients | 2 / 13 / 228 ms | 540 / 2,337 / 11,316 bits |
+
+- Solution size grows roughly linearly with dimension for bounded integer entries:
+  about 8 bits per row.
+- Dixon lifting is the fastest exact solver here and is about 28 times the cost of
+  the float elimination at 80×80. Plain rational elimination is about 600 times.
+- Checking a linear certificate costs 2–20% of producing it. Checking a
+  definiteness certificate costs more than producing it, because the check
+  multiplies full rational matrices.
+- On well-conditioned integer systems the float solution agrees with the exact one
+  to about 10⁻¹⁴. On the Hilbert matrices the two diverge as the dimension grows;
+  the exact solution stays small (33 bits at 14×14).
+
+## Testing and review
+
+```
+python3 -m unittest discover -s discrete_quant/dcm/tests -t .
+```
+
+| Test file | Subject |
+|---|---|
+| `test_scalar.py` | Number systems, enclosures, semiring laws |
+| `test_structure.py` | Tensors, graphs, polynomials, weights, partitions |
+| `test_operators.py` | Linear algebra against brute force, certificates, transforms, combinatorial identities |
+| `test_optimise.py` | LP against vertex enumeration, integer programmes against exhaustive search, QP |
+| `test_probability.py` | Spaces, Bayes, kernels, exact sampling distributions, inference against enumeration |
+| `test_stats_information.py` | Sufficient statistics, rank statistics, exact tests, entropy forms, codes |
+| `test_geometry_dynamics.py` | Predicates, homology of standard complexes, orbits, decision processes |
+| `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
+| `test_spec_examples.py` | Every worked example in the specification |
+| `test_against_discrete.py` | Agreement with the separately written `discrete` finance package |
+| `test_review.py` | A regression test for each defect found in review |
+
+## Review record
+
+Codex reviewed the package three times with instructions to construct failing inputs.
+Every finding was reproduced, fixed, and given a regression test in
+`test_review.py`.
+
+| Round | Findings | Kinds |
+|---|---|---|
+| 1 | 25 | Two false certificates accepted by the checker (an unbounded LP as optimal; contradictory definiteness flags). A ridge bound smaller than the true error when flags came from an iterator. A convex QP reported as unbounded. A search bound lost when a callback exhausted the budget. A wrong quantile of a mapped variable. Integer division in the rational semiring returning a float. A wrong lasso objective with unpenalised coefficients. The rest: missing validation, budget paths, hash-order dependence |
+| 2 | 20 | No wrong value in the linear algebra, optimisation, number-system or certificate code. One symbolic domain restriction still lost through a lazy real. Iterator inputs read twice in four functions. Bit and step budgets not enforced in six places. The rest: ragged or mismatched inputs, floats accepted at remaining entry points, raw Python exceptions |
+
+| 3 | 4 | A check of the round 2 fixes only: integer division in a user-defined field, a square-root domain hidden by a coarse enclosure, and two inputs that the new validation refused wrongly (algebraic logarithm bases, `range` as tensor data) |
+
+Round 2 confirmed the round 1 fixes as sound, including the gcd-based equality
+test for algebraic numbers and the rank witnesses without a cut-off.
+
+Separately, a fuzz run compared about 146,000 algebraic-number results and 7,600
+computable-real enclosures with 80-digit decimal arithmetic. It found no wrong
+value. It did find two cost problems, both fixed: comparison of algebraic numbers
+built a high-degree difference polynomial, and polynomial remainder sequences
+grew without bound.
+
+## Limits
+
+- **Speed.** The implementation is pure Python. It is a reference for semantics
+  and certificates, not for throughput.
+- **Algebraic numbers of high degree.** Sums and products are built from
+  resultants, so the degree multiplies. A sum of four square roots (degree 16)
+  takes about 10 ms. Degree above about 60 takes minutes.
+- **Eigenvectors** are returned only for rational eigenvalues. Other eigenvalues
+  are available as algebraic numbers.
+- **Polynomials** are univariate. There are no multivariate polynomials or
+  Gröbner bases.
+- **Primality** is decided below 3.3 × 10²⁴. Above that `is_prime` raises
+  `DomainError`; it does not return a probable answer.
+- **Budgets** bound steps and number size at the public solvers listed above. They
+  are not threaded through every helper; a function without a `budget` argument
+  runs to completion.
+- **Lasso.** The active-set search falls back to enumeration when it stalls.
+  Enumeration covers at most 12 penalised coefficients; beyond that the result is
+  `ResourceLimit`.
+- **Lattice fits.** `coordinate_search` returns a local optimum. `exhaustive`
+  proves a global one on small problems.
+- **Logistic regression** is present as a certified comparison of losses and as
+  gradient enclosures. There is no certified optimiser.
+- **Quadratic programmes** take equality constraints only.
+- **Computable reals** cannot decide equality. A comparison of equal values
+  returns `UNDETERMINED` when the budget ends.
+- **Formal proof.** No part is machine-checked. The certificates are checked by
+  independent code, which is a weaker guarantee.
+- **The `discrete` finance package** has not been moved onto `dcm`. The two agree
+  where they overlap (`test_against_discrete.py`).
+
+## Specification workstreams
+
+| Workstream | State |
+|---|---|
+| F1 Core contracts and number hierarchy | Implemented: `core`, `scalar` |
+| F2 Structures and operators | Implemented: `structure`, `operators`. Multivariate polynomials are absent |
+| F3 Certified linear algebra | Implemented: Bareiss, multi-modular, Dixon, certificates, independent checker |
+| F4 Probability, statistics, information | Implemented, finite spaces only |
+| F5 Optimisation and learning | Implemented with the limits listed above |
+| F6 Cost measurement | `dcm.bench` reports time, bit growth and certificate size |
+| Formal verification | Not started |
+| Compiled kernels | Not started |
