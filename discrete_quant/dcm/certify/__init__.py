@@ -16,17 +16,64 @@ AffineFamily    A p = h, A v = 0 for each basis vector, the basis is
 Inconsistent    y A = 0 and y h != 0
 PsdResult       T M T^t is a non-negative diagonal with T unit lower
                 triangular; or v^t M v < 0
+IntegerSolution A b = d h after A and h are scaled to integers, d > 0, b
+                integer, and A has full column rank: b / d is the only
+                solution
 LpOptimal       primal feasible, dual feasible, equal objectives
 LpInfeasible    Farkas vector: y >= 0, y A >= 0, y b < 0
 LpUnbounded     a feasible point and an improving ray
 ==============  ==========================================================
+
+Evidence that a matrix is positive semidefinite
+-----------------------------------------------
+
+A symmetric matrix is just numbers; whether it is positive semidefinite is a
+fact that has to come from somewhere. ``PsdEvidence`` names where:
+
+    NONE         nothing is established: an arbitrary matrix, statistics
+                 read from outside, or the result of removing observations
+    CONSTRUCTED  the object was built in this process as a sum of outer
+                 products z z^t and changed only by operations that keep
+                 such sums positive semidefinite: adding observations,
+                 adding two such objects, and congruences B^t M B
+    VERIFIED     the definiteness of these very numbers was decided exactly
+                 (``psd_decide``) after they took their present values
+
+CONSTRUCTED is provenance, not proof: it holds if the code that built the
+object is correct and nothing wrote to its fields from outside. VERIFIED is
+a computation on the numbers themselves. An object's evidence is the
+weakest of the evidence of what it was made from, so a sum of a verified
+and a constructed object is CONSTRUCTED, and anything combined with NONE is
+NONE. Evidence never survives a boundary the process does not control:
+pickles and deserialised records start at NONE and are verified again.
+
+A verification that stops at a ``Budget`` returns ``ResourceLimit``. That
+is not evidence of anything, and the object keeps the evidence it had.
 """
 
 from dataclasses import dataclass
+from enum import IntEnum
 from fractions import Fraction
 
 from ..core import DcmError, Q, is_int
 from ..scalar.modular import is_prime
+
+
+class PsdEvidence(IntEnum):
+    """Where the claim "this matrix is positive semidefinite" comes from;
+    see the module documentation. Ordered from weakest to strongest."""
+
+    NONE = 0
+    CONSTRUCTED = 1
+    VERIFIED = 2
+
+    @property
+    def established(self):
+        return self is not PsdEvidence.NONE
+
+    def meet(self, other):
+        """The evidence of an object made from two: the weaker of theirs."""
+        return min(self, other)
 
 
 @dataclass(frozen=True)
@@ -170,6 +217,30 @@ def _check_affine(problem, cand):
     _need(rank + len(basis) == cols, "the basis does not span the whole null space")
 
 
+def _check_integer_solution(problem, cand):
+    a, h = _mat(problem.a), _vec(problem.h)
+    _need(len(a) == len(h) and len(a) > 0, "right-hand side does not match")
+    b, d = list(cand.b), cand.d
+    _need(all(is_int(v) for v in b), "the numerators are not integers")
+    _need(is_int(d) and d > 0, "the denominator is not a positive integer")
+    _need(len(b) == len(a[0]), "solution has the wrong length")
+    # each row is scaled to integers, the identity A b = d h is checked there
+    for row, rhs in zip(a, h):
+        scale = 1
+        for v in row + [rhs]:
+            scale = scale * v.denominator // _gcd(scale, v.denominator)
+        ints = [int(v * scale) for v in row]
+        _need(sum(x * y for x, y in zip(ints, b)) == d * int(rhs * scale), "A b != d h")
+    _need(_rank_mod(_integer_rows(a), _prime(cand.prime)) == len(a[0]),
+          "matrix does not have full column rank modulo the prime")
+
+
+def _gcd(a, b):
+    while b:
+        a, b = b, a % b
+    return a
+
+
 def _check_inconsistent(problem, cand):
     a, h, y = _mat(problem.a), _vec(problem.h), _vec(cand.witness)
     _need(all(x == 0 for x in _left(y, a)), "y A != 0")
@@ -253,6 +324,7 @@ _CHECKS = {
     "Unique": (LinearSystem, _check_unique),
     "AffineFamily": (LinearSystem, _check_affine),
     "Inconsistent": (LinearSystem, _check_inconsistent),
+    "IntegerSolution": (LinearSystem, _check_integer_solution),
     "PsdResult": (SymmetricMatrix, _check_psd),
     "LpOptimal": (LinearProgram, _check_lp_optimal),
     "LpInfeasible": (LinearProgram, _check_lp_infeasible),

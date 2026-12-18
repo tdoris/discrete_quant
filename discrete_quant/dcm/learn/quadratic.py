@@ -34,14 +34,24 @@ rss plus the penalty, as in ``learn.lasso``.
 A problem is compiled from a ``Gram`` (``from_gram``), which carries the
 schema along, or from observations (``from_observations``). The raw-data
 entry points of ``learn.linear`` compile and then delegate here.
+
+Evidence. The matrix [[G, h], [h^t, q]] is positive semidefinite for every
+dataset. ``evidence`` (a ``certify.PsdEvidence``) says on what grounds that
+holds here: taken over from the ``Gram`` in ``from_gram``, CONSTRUCTED in
+``from_observations``, kept by ``select``, and NONE for a problem built
+from bare matrices until ``establish_psd`` decides it. ``certify_ridge``
+uses it: with evidence, every coordinate penalised and the default bound,
+G + lam I - lam I = G is already known positive semidefinite and is not
+decided again. ``Model.verify`` never relies on evidence; it decides
+everything from the numbers.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import combinations
 from math import comb
 
-from ..certify import LinearSystem, verify
+from ..certify import LinearSystem, PsdEvidence, verify
 from ..core import DimensionError, DomainError, Q, ResourceLimit, require_int
 from ..operators import linalg
 from ..stats.schema import Schema, SchemaError
@@ -72,8 +82,11 @@ class QuadraticProblem:
     y_sum: Fraction = None           # sum of the response, when known
     schema: Schema = None
     intercept: bool = field(default=False)
+    evidence: PsdEvidence = PsdEvidence.NONE
 
     def __post_init__(self):
+        if not isinstance(self.evidence, PsdEvidence):
+            raise DomainError("evidence must be a PsdEvidence")
         g = tuple(tuple(r) for r in linalg.matrix(self.g))
         h = tuple(linalg.vector(self.h))
         p = len(h)
@@ -115,7 +128,7 @@ class QuadraticProblem:
         return cls([[z[a][b] for b in cols] for a in cols], [z[a][y + 1] for a in cols],
                    z[y + 1][y + 1], gram.n,
                    ((INTERCEPT,) if intercept else ()) + tuple(label(i) for i in xs),
-                   label(y), gram.sums[y], gram.schema, intercept)
+                   label(y), gram.sums[y], gram.schema, intercept, gram.evidence)
 
     @classmethod
     def from_observations(cls, xs, ys, intercept=True, names=None):
@@ -128,7 +141,7 @@ class QuadraticProblem:
             raise DimensionError("one name per regressor is required")
         ys = [Q(v) for v in ys]
         return cls(g, h, q, len(ys), ((INTERCEPT,) if intercept else ()) + names, None,
-                   sum(ys, Fraction(0)), None, intercept)
+                   sum(ys, Fraction(0)), None, intercept, PsdEvidence.CONSTRUCTED)
 
     def select(self, terms):
         """The problem restricted to some of the terms, in the order given:
@@ -140,7 +153,24 @@ class QuadraticProblem:
         return QuadraticProblem([[self.g[a][b] for b in idx] for a in idx],
                                 [self.h[a] for a in idx], self.q, self.n,
                                 tuple(self.terms[a] for a in idx), self.response, self.y_sum,
-                                self.schema, keeps)
+                                self.schema, keeps, self.evidence)
+
+    def establish_psd(self, budget=None):
+        """This problem with evidence that [[G, h], [h^t, q]] is positive
+        semidefinite: itself if it has some, otherwise a copy marked
+        VERIFIED after deciding it. Raises ``DomainError`` if the matrix is
+        not positive semidefinite (G, h, q are then not the statistics of
+        any data); returns ``ResourceLimit`` if ``budget`` runs out."""
+        if self.evidence.established:
+            return self
+        full = [list(row) + [self.h[i]] for i, row in enumerate(self.g)] + [list(self.h) + [self.q]]
+        decision = linalg.psd_decide(full, budget)
+        if isinstance(decision, ResourceLimit):
+            return decision
+        if not decision.is_psd:
+            raise DomainError("G, h and q are not the statistics of a least-squares problem: "
+                              "[[G, h], [h^t, q]] is not positive semidefinite")
+        return replace(self, evidence=PsdEvidence.VERIFIED)
 
     # -- reading --------------------------------------------------------------
 
@@ -202,8 +232,19 @@ class QuadraticProblem:
         """A proven bound on the distance of ``candidate`` from the exact
         ridge solution; see ``linear.certify_ridge``."""
         flags = self._flags(penalise_intercept)
-        cert = linear.certify_ridge(self.g, self.h, lam, candidate, flags, mu)
-        return Model(self, "ridge-candidate", {"lam": Q(lam), "penalise": tuple(flags)}, cert)
+        params = {"lam": Q(lam), "penalise": tuple(flags), "psd": "decided"}
+        if self.evidence.established and mu is None and all(flags) and Q(lam) > 0:
+            # G is positive semidefinite on the problem's evidence, so lam bounds
+            # the eigenvalues of G + lam I from below without a further decision
+            a, rhs = linear.ridge_system(self.g, self.h, lam, flags)
+            beta = linear.exact_candidate(candidate)
+            if len(beta) != len(rhs):
+                raise DimensionError("candidate has the wrong length")
+            cert = linear.residual_bound(a, rhs, beta, Q(lam))
+            params["psd"] = self.evidence.name.lower()
+        else:
+            cert = linear.certify_ridge(self.g, self.h, lam, candidate, flags, mu)
+        return Model(self, "ridge-candidate", params, cert)
 
     def lasso(self, lam, penalise_intercept=True, budget=None):
         return self.elastic_net(lam, 0, penalise_intercept, budget, "lasso")

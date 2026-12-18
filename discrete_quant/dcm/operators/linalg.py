@@ -427,6 +427,31 @@ def solve_integer(a, h):
     return [int(x * d) for x in res.solution], d
 
 
+@dataclass(frozen=True)
+class IntegerSolution:
+    """The unique solution of A x = h in integer form: x = ``b`` / ``d``
+    with ``b`` an integer vector and ``d`` a positive integer, so that
+    A b = d h holds in integers once A and h are scaled to integers.
+    ``prime`` certifies full column rank, hence uniqueness."""
+
+    b: tuple
+    d: int
+    prime: int
+
+
+def solve_integer_certified(a, h, budget=None):
+    """``solve_integer`` as a certificate that ``certify.verify`` checks:
+    an ``IntegerSolution``, or ``ResourceLimit``. Raises ``DomainError``
+    when the system does not have exactly one solution."""
+    res = solve(a, h, budget)
+    if isinstance(res, ResourceLimit):
+        return res
+    if not isinstance(res, Unique):
+        raise DomainError("solve_integer needs a system with exactly one solution")
+    d = lcm(*[x.denominator for x in res.solution])
+    return IntegerSolution(tuple(int(x * d) for x in res.solution), d, res.prime)
+
+
 # ---- characteristic polynomial ------------------------------------------
 
 
@@ -479,8 +504,12 @@ class PsdDecision(NamedTuple):
     is_pd: bool
 
 
-def psd_decide(mat):
+def psd_decide(mat, budget=None):
     """Decide positive semidefiniteness of a symmetric matrix, fraction-free.
+
+    With a ``budget`` the elimination spends one step per row operation and
+    checks the size of each pivot; when the budget runs out the result is a
+    ``ResourceLimit``, which is not a decision either way.
 
     Symmetric Bareiss elimination on the integer-scaled matrix. A zero pivot
     is acceptable only when the rest of its row is zero; a negative pivot,
@@ -498,21 +527,28 @@ def psd_decide(mat):
     scale = lcm(*[x.denominator for row in s for x in row]) if n else 1
     a = [[x.numerator * (scale // x.denominator) for x in row] for row in s]
     prev, rank = 1, 0
-    for c in range(n):
-        pivot = a[c][c]
-        if pivot < 0:
-            return PsdDecision(False, rank, False)
-        if pivot == 0:
-            if any(a[c][j] for j in range(c + 1, n)):
+    try:
+        for c in range(n):
+            pivot = a[c][c]
+            if budget is not None:
+                budget.check(pivot)
+            if pivot < 0:
                 return PsdDecision(False, rank, False)
-            continue
-        top = a[c]
-        for i in range(c + 1, n):
-            row, f = a[i], a[i][c]
-            for j in range(i, n):
-                row[j] = a[j][i] = (pivot * row[j] - f * top[j]) // prev
-        prev = pivot
-        rank += 1
+            if pivot == 0:
+                if any(a[c][j] for j in range(c + 1, n)):
+                    return PsdDecision(False, rank, False)
+                continue
+            top = a[c]
+            for i in range(c + 1, n):
+                if budget is not None:
+                    budget.spend()
+                row, f = a[i], a[i][c]
+                for j in range(i, n):
+                    row[j] = a[j][i] = (pivot * row[j] - f * top[j]) // prev
+            prev = pivot
+            rank += 1
+    except BudgetExceeded as exc:
+        return ResourceLimit(str(exc))
     return PsdDecision(True, rank, rank == n)
 
 

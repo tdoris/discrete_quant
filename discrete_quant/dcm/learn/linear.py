@@ -165,6 +165,14 @@ def certify_ridge(g, h, lam, candidate, penalise=None, mu=None):
         raise DomainError(
             "no error bound: G + lam P - mu I is not positive semidefinite, so mu is not a "
             "lower bound on the eigenvalues of the penalised system")
+    return residual_bound(a, rhs, beta, mu)
+
+
+def residual_bound(a, rhs, beta, mu):
+    """The certificate for ``beta`` given that A - mu I is positive
+    semidefinite with mu > 0. That hypothesis is the caller's to have
+    established: ``certify_ridge`` decides it, and a compiled problem with
+    PSD evidence has it for mu = lam when every coordinate is penalised."""
     r = [x - y for x, y in zip(linalg.matvec(a, beta), rhs)]
     rr = linalg.dot(r, r)
     return CertifiedCandidate(tuple(beta), tuple(r), rr / (mu * mu), rr == 0, mu)

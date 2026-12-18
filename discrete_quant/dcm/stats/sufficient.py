@@ -66,6 +66,27 @@ semidefinite whenever the source is, because it is a congruence.
     new columns from the caller, and ``centre`` records the shift in the
     encoding label, so blocks centred on different means do not merge.
 
+Evidence. Z^t Z is positive semidefinite for every dataset, and results
+downstream rely on that (a ridge error bound, for one). ``Gram.evidence``
+says on what grounds it holds for this object, as a
+``certify.PsdEvidence``:
+
+  * CONSTRUCTED for statistics accumulated here from observations with
+    non-negative weights. Sums of such objects and affine transforms of
+    them (``transform``, ``select``, ``rescale``, ``centre``) keep the
+    weaker of the evidence they started from.
+  * NONE after an observation is removed with a negative weight, for
+    statistics supplied from outside (``Gram.untrusted``, an unpickled
+    object) and for anything combined with such an object.
+  * VERIFIED once ``check`` has decided it for the present numbers, which
+    ``a - b`` does before returning.
+
+``establish_psd`` returns the evidence, running the check only when there
+is none; with a budget it can return ``ResourceLimit``, which leaves the
+evidence as it was. CONSTRUCTED is provenance within this process, not a
+proof: writing to ``n``, ``sums`` or ``cross`` directly is not tracked.
+Evidence is not part of equality.
+
 A correlation is C / sqrt(A B), which is generally irrational. It is kept
 as the exact triple (C, A, B) in ``Correlation``; thresholds and
 comparisons between two correlations are decided with integer arithmetic,
@@ -75,7 +96,9 @@ and an algebraic value is available on request.
 from fractions import Fraction
 from operator import mul
 
-from ..core import DimensionError, DomainError, Ordering, Q, StrictTypeError, is_int, ordering_of
+from ..certify import PsdEvidence
+from ..core import (DimensionError, DomainError, Ordering, Q, ResourceLimit, StrictTypeError,
+                    is_int, ordering_of)
 from ..operators import linalg
 from ..scalar.algebraic import Algebraic
 from .schema import INTEGER, RATIONAL, Field, Schema, SchemaError, require_same
@@ -98,7 +121,7 @@ def _narrow(v):
 
 
 class Gram:
-    __slots__ = ("k", "n", "sums", "cross", "schema")
+    __slots__ = ("k", "n", "sums", "cross", "schema", "evidence")
 
     def __init__(self, columns):
         """``columns`` is a ``Schema``, or a column count for statistics
@@ -113,6 +136,26 @@ class Gram:
         self.n = 0
         self.sums = [0] * k
         self.cross = [[0] * k for _ in range(k)]
+        self.evidence = PsdEvidence.CONSTRUCTED      # the empty sum of outer products
+
+    @classmethod
+    def untrusted(cls, n, sums, cross, schema=None):
+        """Statistics supplied as numbers, from a file, another library or
+        another accumulator. Shapes and exactness are checked; nothing is
+        assumed about whether they describe a dataset, so the evidence is
+        NONE until ``check`` or ``establish_psd`` decides it."""
+        sums = [_exact(v) for v in sums]
+        cross = [[_exact(v) for v in row] for row in cross]
+        g = cls(len(sums) if schema is None else schema)
+        if len(sums) != g.k or len(cross) != g.k or any(len(r) != g.k for r in cross):
+            raise DimensionError("sums and cross-products do not match the columns")
+        if not is_int(n):
+            raise StrictTypeError("the observation count must be an int")
+        if g.schema is not None and g.schema.domain == INTEGER \
+                and any(type(v) is not int for v in sums + [v for r in cross for v in r]):
+            raise SchemaError("the schema declares integer columns")
+        g.n, g.sums, g.cross, g.evidence = n, sums, cross, PsdEvidence.NONE
+        return g
 
     @classmethod
     def of(cls, rows, schema=None):
@@ -138,11 +181,13 @@ class Gram:
                 g.add(r)
         return g
 
-    def _set(self, n, sums, cross):
-        """Install computed statistics, with integral values held as ints."""
+    def _set(self, n, sums, cross, evidence):
+        """Install computed statistics, with integral values held as ints,
+        and the evidence that they are positive semidefinite."""
         self.n = n
         self.sums = [_narrow(v) for v in sums]
         self.cross = [[_narrow(v) for v in r] for r in cross]
+        self.evidence = evidence
         return self
 
     def bits(self):
@@ -158,6 +203,7 @@ class Gram:
         self.schema = None
         for name, value in slots.items():
             setattr(self, name, value)
+        self.evidence = PsdEvidence.NONE         # a pickle is outside this process's control
 
     def _like(self, schema=None):
         """An empty Gram over the same columns, or over ``schema``."""
@@ -194,6 +240,7 @@ class Gram:
                     or any(self.cross[i][j] + weight * x * y != 0 for j, y in enumerate(row))
                     for i, x in enumerate(row)):
                 raise DomainError("the removed observations are not the ones held")
+            self.evidence = PsdEvidence.NONE     # a difference is not a sum of outer products
         self.n += weight
         for i, x in enumerate(row):
             self.sums[i] += weight * x
@@ -215,7 +262,8 @@ class Gram:
         self._same(other)
         return self._like()._set(
             self.n + other.n, [a + b for a, b in zip(self.sums, other.sums)],
-            [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)])
+            [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)],
+            self.evidence.meet(other.evidence))
 
     def __sub__(self, other):
         """Remove a sub-dataset the caller knows to be contained in this
@@ -227,7 +275,8 @@ class Gram:
             raise DomainError("cannot remove more observations than are held")
         out = self._like()._set(
             self.n - other.n, [a - b for a, b in zip(self.sums, other.sums)],
-            [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)])
+            [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)],
+            PsdEvidence.NONE)                    # re-established by the check below
         try:
             out.check()
         except DomainError as exc:
@@ -239,20 +288,50 @@ class Gram:
         some dataset: the count is a non-negative int, the cross-products
         are symmetric, and the matrix Z^t Z is positive semidefinite with
         rank at most the count. These conditions are necessary, not
-        sufficient. Returns self."""
-        if not is_int(self.n) or self.n < 0:
-            raise DomainError("the observation count is not a non-negative int")
-        k = self.k
-        if any(self.cross[i][j] != self.cross[j][i] for i in range(k) for j in range(i)):
-            raise DomainError("the cross-products are not symmetric")
-        if self.n == 0 and (any(self.sums) or any(any(r) for r in self.cross)):
-            raise DomainError("non-zero sums with no observations")
-        decision = linalg.psd_decide(self.matrix())
-        if not decision.is_psd:
-            raise DomainError("the moment matrix is not positive semidefinite")
-        if decision.rank > self.n:
-            raise DomainError("the moment matrix has a higher rank than the observation count allows")
+        sufficient. Always computed, whatever the evidence already held;
+        on success the evidence is VERIFIED. Returns self."""
+        outcome = self._decide(None)
+        if outcome is not None:
+            raise DomainError(outcome)
         return self
+
+    def _decide(self, budget):
+        """None when the invariants hold (evidence becomes VERIFIED), a
+        sentence when one fails (evidence becomes NONE), or a
+        ``ResourceLimit`` (evidence unchanged)."""
+        problem = None
+        k = self.k
+        if not is_int(self.n) or self.n < 0:
+            problem = "the observation count is not a non-negative int"
+        elif any(self.cross[i][j] != self.cross[j][i] for i in range(k) for j in range(i)):
+            problem = "the cross-products are not symmetric"
+        elif self.n == 0 and (any(self.sums) or any(any(r) for r in self.cross)):
+            problem = "non-zero sums with no observations"
+        else:
+            decision = linalg.psd_decide(self.matrix(), budget)
+            if isinstance(decision, ResourceLimit):
+                return decision
+            if not decision.is_psd:
+                problem = "the moment matrix is not positive semidefinite"
+            elif decision.rank > self.n:
+                problem = "the moment matrix has a higher rank than the observation count allows"
+        self.evidence = PsdEvidence.NONE if problem else PsdEvidence.VERIFIED
+        return problem
+
+    def establish_psd(self, budget=None):
+        """The evidence that these statistics are positive semidefinite,
+        deciding it now if there is none. Returns the ``PsdEvidence``;
+        raises ``DomainError`` if the statistics fail; returns
+        ``ResourceLimit`` if ``budget`` runs out first, in which case
+        nothing has been established."""
+        if self.evidence.established:
+            return self.evidence
+        outcome = self._decide(budget)
+        if isinstance(outcome, ResourceLimit):
+            return outcome
+        if outcome is not None:
+            raise DomainError(outcome)
+        return self.evidence
 
     def __eq__(self, other):
         return (isinstance(other, Gram) and self.k == other.k and self.schema == other.schema
@@ -278,6 +357,7 @@ class Gram:
             raise SchemaError("the schema declares integer columns")
         out = Gram(schema)
         out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
+        out.evidence = self.evidence
         return out
 
     def select(self, columns):
@@ -293,6 +373,7 @@ class Gram:
         out.n = self.n
         out.sums = [self.sums[i] for i in idx]
         out.cross = [[self.cross[i][j] for j in idx] for i in idx]
+        out.evidence = self.evidence             # a principal submatrix of Z^t Z
         return out
 
     def rescale(self, scales):
@@ -305,7 +386,8 @@ class Gram:
         schema, f = self.schema.rescale(scales)
         return Gram(schema)._set(
             self.n, [f[i] * v for i, v in enumerate(self.sums)],
-            [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)])
+            [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)],
+            self.evidence)
 
     def transform(self, columns, offsets=None, fields=None):
         """The statistics of affinely transformed observations.
@@ -359,7 +441,8 @@ class Gram:
         return out._set(
             n, [u[j] + n * shift[j] for j in range(m)],
             [[core[j][l] + u[j] * shift[l] + shift[j] * u[l] + n * shift[j] * shift[l]
-              for l in range(m)] for j in range(m)])
+              for l in range(m)] for j in range(m)],
+            self.evidence)                       # a congruence keeps what the source had
 
     def centre(self, columns=None):
         """The statistics with the mean subtracted from each of ``columns``
@@ -378,7 +461,7 @@ class Gram:
         label = f"{self.schema.encoding};shift({note})" if self.schema.encoding else f"shift({note})"
         moved = Gram(Schema(out.schema.fields, out.schema.domain, label, out.schema.missing,
                             out.schema.population))
-        moved.n, moved.sums, moved.cross = out.n, out.sums, out.cross
+        moved.n, moved.sums, moved.cross, moved.evidence = out.n, out.sums, out.cross, out.evidence
         return moved
 
     def as_rational(self):
@@ -387,6 +470,7 @@ class Gram:
             raise SchemaError("statistics without a schema have no declared domain")
         out = Gram(self.schema.as_rational())
         out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
+        out.evidence = self.evidence
         return out
 
     def matrix(self):

@@ -51,7 +51,7 @@ A module imports only from the layers below it.
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 10,500 lines of source and 3,600 lines of tests (238 tests; the integer-native `Gram` is also tested from the finance package).
+The package has about 10,500 lines of source and 3,800 lines of tests (251 tests; the integer-native `Gram` is also tested from the finance package).
 
 ## The five contracts
 
@@ -239,11 +239,41 @@ only when the result is refined.
 | `A x = h` has no solution | `y` with `yᵗA = 0` and `yᵗh ≠ 0` | Two products |
 | `M` is positive semidefinite | `T`, `D` with `T M Tᵗ = D`, `D` diagonal and non-negative, `T` unit triangular after a permutation | Matrix products |
 | `M` is not positive semidefinite | `v` with `vᵗ M v < 0` | One quadratic form |
+| `A x = h` has the unique solution `b / D` | Integer `b`, positive integer `D`, and a prime witnessing full column rank | `A b = D h` in integers; one elimination modulo `p` |
 | An LP optimum | Primal `x`, dual `y`, equal objective values | Feasibility of both |
 | An LP is infeasible or unbounded | Farkas vector, or a feasible point and an improving ray | Products and signs |
 
 A rank computed modulo a prime never exceeds the rational rank. The certificate
 therefore proves a lower bound, and the solution proves the matching upper bound.
+
+### Evidence carried by objects
+
+A certificate answers one question about one result. Some facts are needed
+again and again about an object, above all that a moment matrix is positive
+semidefinite. `Gram` and `QuadraticProblem` carry a `certify.PsdEvidence` saying
+on what grounds that holds:
+
+| Evidence | Meaning | How an object gets it |
+|---|---|---|
+| `NONE` | Nothing is established | Statistics supplied as numbers (`Gram.untrusted`, an unpickled object, a `QuadraticProblem` built from matrices), an observation removed with a negative weight, anything combined with such an object |
+| `CONSTRUCTED` | Built here as a sum of outer products, and changed only by operations that preserve that | `Gram.of`, `Gram.add`, `QuadraticProblem.from_observations`; kept by `+`, `transform`, `select`, `rescale`, `centre` |
+| `VERIFIED` | Decided exactly for the present numbers | `check()`, `establish_psd()`, and `a - b`, which checks before it returns |
+
+- An object made from two has the weaker of their evidence.
+- `CONSTRUCTED` is provenance, not proof. It holds if the constructing code is
+  correct and nothing wrote to the object's fields from outside, which is not
+  tracked. `VERIFIED` is a computation on the numbers.
+- Evidence saves repeated work where it is sound to: `QuadraticProblem.certify_ridge`
+  skips the definiteness decision when the problem has evidence, every coordinate
+  is penalised and the bound is the default. A problem built from bare matrices
+  has none, so the decision is made.
+- Independent checks ignore evidence. `Gram.check()` always computes, and
+  `Model.verify()` decides everything from the numbers, so a false claim of
+  provenance is caught there.
+- A check that stops at a `Budget` returns `ResourceLimit`. That establishes
+  nothing, and the object keeps the evidence it had.
+- Evidence does not cross a boundary the process does not control: pickles load
+  at `NONE`. It is not part of equality.
 
 ## Measured cost
 
@@ -302,6 +332,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_schema.py` | Schemas: refused combinations, exact `select` and `rescale`, schema carried through fits, pickles and dict records |
 | `test_transform.py` | Affine maps of a `Gram` against recompiled rows: rectangular, rank-deficient, composed, centred; fitting in a new feature space |
 | `test_quadratic.py` | Compiled problems against raw-data objectives and the solvers: OLS, ridge, lasso, elastic net, best subset, lattice; rank deficiency, intercepts, metadata |
+| `test_evidence.py` | Evidence of definiteness: trusted constructors, propagation, invalidation, untrusted inputs, resource limits; the integer-solution certificate |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
 

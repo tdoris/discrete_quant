@@ -131,11 +131,12 @@ class Moments:
 
     def to_gram(self):
         """The same statistics as a two-column foundation ``Gram``, with
-        the schema if there is one."""
+        the schema if there is one. Its evidence is NONE: this class does
+        not track how its fields were filled, so the foundation decides
+        definiteness itself when something needs it."""
         n, sx, sy, qx, qy, qxy = self._state()
-        g = Gram(self._declared() and self.schema or 2)
-        g.n, g.sums, g.cross = n, [sx, sy], [[qx, qxy], [qxy, qy]]
-        return g
+        self._declared()
+        return Gram.untrusted(n, [sx, sy], [[qx, qxy], [qxy, qy]], self.schema)
 
     @classmethod
     def from_gram(cls, gram, x=0, y=1):

@@ -150,11 +150,9 @@ class GramAccumulator:
 
     def to_gram(self):
         """The same statistics as a foundation ``Gram``, with the schema if
-        there is one."""
+        there is one. Its evidence is NONE (see ``Moments.to_gram``)."""
         self.K()                                  # checks that the state is integer
-        g = Gram(integer_schema(self.schema) or self.m)
-        g.n, g.sums, g.cross = self.n, list(self.s), [list(row) for row in self.q]
-        return g
+        return Gram.untrusted(self.n, self.s, self.q, integer_schema(self.schema))
 
     @classmethod
     def from_gram(cls, gram):
