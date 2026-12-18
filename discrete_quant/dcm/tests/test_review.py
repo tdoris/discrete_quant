@@ -451,7 +451,7 @@ class GramIndices(unittest.TestCase):
             with self.assertRaises(DimensionError):
                 call()
         for call in (lambda: g.regression(True, [0]), lambda: g.regression(2, [F(1)]),
-                     lambda: g.regression(2, [0.0]), lambda: g.mean("0")):
+                     lambda: g.regression(2, [0.0]), lambda: g.mean(None)):
             with self.assertRaises(StrictTypeError):
                 call()
         with self.assertRaises(DomainError):

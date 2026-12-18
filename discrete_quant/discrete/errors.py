@@ -5,11 +5,12 @@ a foundation routine on behalf of this package is caught by the same handlers.
 """
 
 from ..dcm.core import DcmError, DomainError, StrictTypeError
+from ..dcm.stats.schema import SchemaError
 
 # The base class and the strict-type error are the foundation's own.
 DiscreteError = DcmError
 
-__all__ = ["DiscreteError", "StrictTypeError", "UndefinedError", "ScaleMismatchError",
+__all__ = ["DiscreteError", "StrictTypeError", "UndefinedError", "ScaleMismatchError", "SchemaError",
            "UnitMismatchError", "OffLadderError", "LadderVersionError"]
 
 
