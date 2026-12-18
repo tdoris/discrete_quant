@@ -2,17 +2,19 @@
 finding; each fails on the code as it stood before the fix."""
 
 import os
+import random
 import subprocess
 import sys
 import unittest
 from fractions import Fraction as F
 
 from discrete_quant.dcm.certify import Invalid, LinearProgram, LinearSystem, SymmetricMatrix, Valid, verify
-from discrete_quant.dcm.core import Budget, DomainError, Ordering, ResourceLimit, StrictTypeError
+from discrete_quant.dcm.core import Budget, DimensionError, DomainError, Ordering, ResourceLimit, StrictTypeError
 from discrete_quant.dcm.information.coding import expected_length, huffman, is_prefix_free
 from discrete_quant.dcm.learn.lasso import lasso
-from discrete_quant.dcm.learn.linear import certify_ridge
+from discrete_quant.dcm.learn.linear import certify_ridge, ols as linear_ols, ridge
 from discrete_quant.dcm.learn.quantised import coordinate_search
+from discrete_quant.dcm.operators import linalg as L
 from discrete_quant.dcm.operators.linalg import AffineFamily, PsdResult, Unique, matmul, solve
 from discrete_quant.dcm.operators.modsolve import solve_dixon, solve_multimodular
 from discrete_quant.dcm.operators.transform import convolve
@@ -320,6 +322,150 @@ class SecondReview(unittest.TestCase):
     def test_certificate_with_prime_two(self):
         r = solve_dixon([[1]], [1], p=2)
         self.assertIsInstance(verify(LinearSystem(((1,),), (1,)), r), Valid)
+
+
+class RidgeCertificatePreconditions(unittest.TestCase):
+    """Issue 1: the residual bound needs G + lam P - mu I symmetric PSD."""
+
+    def test_indefinite_matrix_gets_no_bound(self):
+        # (1/2) beta = 0 has solution 0; the candidate 1 is at squared distance 1
+        with self.assertRaises(DomainError):
+            certify_ridge([[F(-1, 2)]], [0], 1, [1])
+        with self.assertRaises(DomainError):
+            certify_ridge([[1, 2], [2, 1]], [0, 0], 1, [1, 1])
+
+    def test_nonsymmetric_matrix_gets_no_bound(self):
+        with self.assertRaises(DomainError):
+            certify_ridge([[2, 1], [0, 2]], [0, 0], 1, [1, 1])
+        with self.assertRaises(DomainError):
+            certify_ridge([[2, 1], [0, 2]], [0, 0], 1, [1, 1], mu=F(1, 2))
+
+    def test_supplied_bound_is_checked_not_trusted(self):
+        g = [[2, 0], [0, 3]]
+        for mu in (0, -1, 4, F(31, 10)):
+            with self.assertRaises(DomainError):
+                certify_ridge(g, [1, 1], 1, [1, 1], mu=mu)          # eigenvalues are 3 and 4
+        self.assertEqual(certify_ridge(g, [1, 1], 1, [1, 1], mu=3).eigenvalue_bound, 3)
+        with self.assertRaises(DomainError):
+            certify_ridge([[-1, 0], [0, 2]], [0, 0], 1, [1, 1], mu=F(1, 2))
+
+    def test_partial_penalty_cannot_use_lam(self):
+        g = [[F(1, 100), 0], [0, 5]]                # lam = 1 is not a bound: A = diag(1/100, 6)
+        pen = [False, True]
+        with self.assertRaises(DomainError):
+            certify_ridge(g, [0, 0], 1, [1, 0], pen)
+        with self.assertRaises(DomainError):
+            certify_ridge(g, [0, 0], 1, [1, 0], pen, mu=1)
+        cert = certify_ridge(g, [0, 0], 1, [1, 0], pen, mu=F(1, 100))
+        self.assertLessEqual(1, cert.error_bound_squared)            # true squared error is 1
+        with self.assertRaises(DomainError):                         # singular in the free direction
+            certify_ridge([[0, 0], [0, 5]], [0, 0], 1, [1, 0], pen, mu=F(1, 100))
+
+    def test_bound_holds_on_random_gram_matrices(self):
+        rng = random.Random(11)
+        for _ in range(30):
+            n = rng.randint(1, 4)
+            x = [[rng.randint(-5, 5) for _ in range(n)] for _ in range(rng.randint(1, 6))]
+            g = L.matmul(L.transpose(x), x)                           # PSD, often singular
+            h = [rng.randint(-9, 9) for _ in range(n)]
+            lam = F(rng.randint(1, 20), rng.randint(1, 7))
+            exact = ridge(g, h, lam).solution
+            cand = [v + F(rng.randint(-3, 3), 7) for v in exact]
+            cert = certify_ridge(g, h, lam, cand)
+            self.assertEqual(cert.eigenvalue_bound, lam)
+            self.assertLessEqual(sum((a - b) ** 2 for a, b in zip(cand, exact)),
+                                 cert.error_bound_squared)
+            self.assertEqual(cert.exact, cand == list(exact))
+
+
+class GramInvariants(unittest.TestCase):
+    """Issue 2: a difference is returned only if it could describe data."""
+
+    def test_impossible_difference_is_refused(self):
+        with self.assertRaises(DomainError):
+            Gram.of([[1], [1]]) - Gram.of([[0]])          # would have variance -2
+        with self.assertRaises(DomainError):
+            Gram.of([[0], [2]]) - Gram.of([[1]])          # one observation with a variance
+        with self.assertRaises(DomainError):
+            Gram.of([[1, 1]]) - Gram.of([[1, 2]])         # no observations, non-zero sums
+        with self.assertRaises(DomainError):
+            Gram.of([[1]]) - Gram.of([[1], [1]])          # negative count
+        with self.assertRaises(DimensionError):
+            Gram.of([[1]]) - Gram.of([[1, 2]])
+
+    def test_valid_removals_and_rolling_windows(self):
+        rng = random.Random(5)
+        rows = [[rng.randint(-9, 9) for _ in range(3)] for _ in range(40)]
+        whole = Gram.of(rows)
+        for cut in (1, 7, 20, 39):
+            self.assertEqual(whole - Gram.of(rows[:cut]), Gram.of(rows[cut:]))
+        empty = whole - whole
+        self.assertEqual((empty.n, empty.sums, empty.matrix()[1][1:]), (0, [0, 0, 0], [0, 0, 0]))
+        window = Gram.of(rows[:5])
+        for t in range(5, 40):
+            window.add(rows[t]).add(rows[t - 5], weight=-1)
+            self.assertEqual(window, Gram.of(rows[t - 4:t + 1]))
+            window.check()
+
+    def test_refused_row_removal_changes_nothing(self):
+        for held, row in (([[1, 2]], [3, 4]), ([[1, 2]], [1, 3]), ([[0, 0], [1, 1]], [2, 0])):
+            g, before = Gram.of(held), Gram.of(held)
+            with self.assertRaises(DomainError):
+                g.add(row, weight=-len(held))
+            self.assertEqual(g, before)
+        with self.assertRaises(DomainError):
+            Gram(1).add([0], weight=-1)
+
+    def test_check_states_necessary_conditions_only(self):
+        self.assertIs(Gram(2).check().n, 0)
+        g = Gram.of([[1, 2], [3, 4]])
+        g.cross[0][1] += 1
+        with self.assertRaises(DomainError):
+            g.check()                                      # not symmetric
+        g = Gram.of([[1], [2]])
+        g.n = 1
+        with self.assertRaises(DomainError):
+            g.check()
+        g.n = F(2)
+        with self.assertRaises(DomainError):
+            g.check()
+        # necessary, not sufficient: [1] was never in {[0], [2], [5]}
+        ghost = Gram.of([[0], [2], [5]]) - Gram.of([[1]])
+        self.assertEqual((ghost.n, ghost.sums, ghost.cross), (2, [6], [[28]]))
+        self.assertNotIn(ghost, [Gram.of([a, b]) for a in ([0], [2], [5]) for b in ([0], [2], [5])])
+
+
+class GramIndices(unittest.TestCase):
+    """Issue 3: indices are measured columns; the intercept has no index."""
+
+    def setUp(self):
+        self.g = Gram.of([[1, 2, 5], [2, 4, 3], [4, 3, 8], [7, 1, 2]])
+
+    def test_negative_and_out_of_range_indices_are_refused(self):
+        g = self.g
+        for call in (lambda: g.regression(-1, [0]), lambda: g.regression(2, [-1]),
+                     lambda: g.regression(2, [0, -3]), lambda: g.regression(3, [0]),
+                     lambda: g.regression(2, [0, 3]), lambda: g.regression(-1, [0], intercept=False),
+                     lambda: g.mean(-1), lambda: g.mean(3), lambda: g.variance(-1),
+                     lambda: g.covariance(0, 3), lambda: g.scatter(-1, 0), lambda: g.correlation(0, -2)):
+            with self.assertRaises(DimensionError):
+                call()
+        for call in (lambda: g.regression(True, [0]), lambda: g.regression(2, [F(1)]),
+                     lambda: g.regression(2, [0.0]), lambda: g.mean("0")):
+            with self.assertRaises(StrictTypeError):
+                call()
+        with self.assertRaises(DomainError):
+            g.regression(1, [0, 1])
+
+    def test_valid_indices_are_unchanged(self):
+        rows = [[1, 2, 5], [2, 4, 3], [4, 3, 8], [7, 1, 2]]
+        xs, ys = [r[:2] for r in rows], [r[2] for r in rows]
+        for intercept in (True, False):
+            fit = self.g.regression(2, [0, 1], intercept=intercept)
+            self.assertEqual(fit.coefficients, linear_ols(xs, ys, intercept).solution)
+        fit = self.g.regression(0, iter([2]))                         # an iterator, last column as regressor
+        self.assertEqual(fit.coefficients,
+                         linear_ols([[r[2]] for r in rows], [r[0] for r in rows]).solution)
 
 
 if __name__ == "__main__":

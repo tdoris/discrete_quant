@@ -5,15 +5,24 @@ Strict profile: the normal equations are solved exactly in rationals.
 Certified hybrid profile: any candidate coefficient vector (for instance
 from a floating-point solver) is accepted as a *proposal*, converted to the
 exact rationals its floats denote, and given a proven error bound from its
-exact residual. For ridge with every coordinate penalised by lam > 0,
+exact residual.
 
-    | beta_candidate - beta_exact |^2  <=  r.r / lam^2,
-    r = (G + lam I) beta_candidate - h,
+Theorem (``certify_ridge``). Let A be a symmetric rational matrix and mu > 0
+a rational with A - mu I positive semidefinite. Then A is invertible, the
+system A beta = h has exactly one solution beta*, and for every candidate b
+with residual r = A b - h,
 
-because the smallest eigenvalue of G + lam I is at least lam. With a
-general penalty the caller supplies a lower eigenvalue bound mu, and the
-bound is used only after G + lam P - mu I has been certified positive
-semidefinite.
+    | b - beta* |^2  <=  r.r / mu^2,
+
+because b - beta* = A^-1 r and every eigenvalue of A^-1 lies in (0, 1/mu].
+
+Both hypotheses are established here, exactly, for the actual penalised
+matrix A = G + lam P on every call; neither is taken from the caller. When
+G is a Gram matrix X^t X and every coordinate is penalised by lam > 0, the
+hypotheses hold with mu = lam, which is the default. They do not follow
+from lam > 0 alone: G must be symmetric positive semidefinite, and an
+unpenalised coordinate has no lam on its diagonal, so lam bounds nothing
+there and the caller must propose a mu, which is then checked like any other.
 """
 
 from dataclasses import dataclass
@@ -99,12 +108,14 @@ def ridge(g, h, lam, penalise=None):
 @dataclass(frozen=True)
 class CertifiedCandidate:
     """A proposed solution with a proven bound on its squared distance
-    from the exact one."""
+    from the exact one. ``eigenvalue_bound`` is the mu the bound rests on:
+    G + lam P - mu I was verified symmetric positive semidefinite."""
 
     beta: tuple
     residual: tuple
     error_bound_squared: Fraction
     exact: bool            # True when the residual is zero
+    eigenvalue_bound: Fraction
 
 
 def exact_candidate(values):
@@ -114,15 +125,18 @@ def exact_candidate(values):
 
 
 def certify_ridge(g, h, lam, candidate, penalise=None, mu=None):
-    """Bound the error of a candidate ridge solution.
+    """Bound the error of a candidate ridge solution (theorem in the module
+    documentation).
 
-    With every coordinate penalised, mu defaults to lam. Otherwise mu must
-    be given, and it is accepted only if G + lam P - mu I is proven positive
-    semidefinite here.
+    mu is a proposed positive lower bound on the eigenvalues of G + lam P.
+    It defaults to lam when every coordinate is penalised and must be given
+    otherwise. Whatever its source, it is used only after G + lam P - mu I
+    has been verified symmetric positive semidefinite here. If that fails
+    (G is not symmetric, G is not positive semidefinite, mu is too large or
+    not positive) a ``DomainError`` is raised and no bound is returned.
     """
     penalise = _flags(penalise)
     a, rhs = ridge_system(g, h, lam, penalise)
-    lam = Q(lam)
     n = len(a)
     beta = exact_candidate(candidate)
     if len(beta) != n:
@@ -130,17 +144,21 @@ def certify_ridge(g, h, lam, candidate, penalise=None, mu=None):
     if mu is None:
         if penalise is not None and not all(penalise):
             raise DomainError("with unpenalised coordinates a lower eigenvalue bound mu is required")
-        mu = lam
+        mu = Q(lam)
     else:
         mu = Q(mu)
-        shifted = [[a[i][j] - (mu if i == j else 0) for j in range(n)] for i in range(n)]
-        if not linalg.psd_check(shifted).is_psd:
-            raise DomainError("mu is not a proven lower bound on the smallest eigenvalue")
     if mu <= 0:
         raise DomainError("the eigenvalue bound must be positive")
+    if any(a[i][j] != a[j][i] for i in range(n) for j in range(i)):
+        raise DomainError("no error bound: the matrix G is not symmetric")
+    shifted = [[a[i][j] - (mu if i == j else 0) for j in range(n)] for i in range(n)]
+    if not linalg.psd_decide(shifted).is_psd:
+        raise DomainError(
+            "no error bound: G + lam P - mu I is not positive semidefinite, so mu is not a "
+            "lower bound on the eigenvalues of the penalised system")
     r = [x - y for x, y in zip(linalg.matvec(a, beta), rhs)]
     rr = linalg.dot(r, r)
-    return CertifiedCandidate(tuple(beta), tuple(r), rr / (mu * mu), rr == 0)
+    return CertifiedCandidate(tuple(beta), tuple(r), rr / (mu * mu), rr == 0, mu)
 
 
 def float_solve(a, b):
