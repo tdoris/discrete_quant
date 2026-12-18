@@ -67,6 +67,7 @@ semidefinite whenever the source is, because it is a congruence.
     and offsets, in the schema's lineage (``Schema.affine``). Blocks
     transformed by the same map merge; blocks transformed by different
     maps do not, whatever the new columns are called, and neither do
+    the same rows under different or swapped names, and neither do
     blocks centred on different means. ``reinterpret`` is the explicit
     override: the caller's assertion that the statistics are of the
     columns another schema describes.
@@ -95,6 +96,7 @@ read-only, and ``sums`` and ``cross`` are returned as tuples, so the
 numbers change only through ``add``, the arithmetic and the conversions
 here, each of which sets the evidence that is true of its result. Numbers
 from anywhere else enter through ``Gram.untrusted`` with evidence NONE.
+The class cannot be subclassed, so the properties cannot be redefined.
 (Python cannot stop code that writes to the private slots; doing so is
 outside the contract, like writing to any object's internals.) Evidence is
 not part of equality.
@@ -134,6 +136,11 @@ def _narrow(v):
 
 class Gram:
     __slots__ = ("_k", "_n", "_sums", "_cross", "_schema", "_evidence", "_view")
+
+    def __init_subclass__(cls, **kwargs):
+        """Not subclassable: a subclass could redefine ``evidence`` or the
+        state it describes."""
+        raise TypeError("Gram cannot be subclassed")
 
     def __init__(self, columns):
         """``columns`` is a ``Schema``, or a column count for statistics

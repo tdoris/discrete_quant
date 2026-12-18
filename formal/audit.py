@@ -9,11 +9,19 @@ Run it after ``lake build`` in ``formal/``. It fails (exit status 1) when
   * ``lake env lean Audit.lean`` does not succeed;
   * a theorem named in ``Audit.lean`` has no line in the output, so its
     proof was not checked;
+  * a ``theorem`` or ``lemma`` stated under ``DiscreteQuant/`` is not named
+    in ``Audit.lean``, so the first two checks would not reach it;
   * a theorem depends on an axiom outside Lean's standard classical three
     (``propext``, ``Classical.choice``, ``Quot.sound``); ``sorryAx``, the
     mark of an unfinished proof, is one such;
-  * a source file under ``DiscreteQuant/`` contains ``sorry``, ``admit``,
-    ``native_decide``, or declares an ``axiom``.
+  * a source file under ``DiscreteQuant/`` contains the word ``sorry``,
+    ``sorryAx``, ``admit``, ``native_decide`` or ``axiom`` outside comments
+    and string literals.
+
+The decisive check is the first three together: Lean's kernel reports the
+axioms of every theorem in the sources. The scan of the text is a second,
+cruder net. It is deliberately strict (the word ``axiom`` anywhere in code
+fails it, whatever surrounds it) and is not a parser of Lean.
 
 The standard axioms a theorem does use are reported, separately from the
 verdict, because they are expected: Mathlib's real numbers and finite sums
@@ -37,22 +45,56 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STANDARD = ("propext", "Classical.choice", "Quot.sound")
 NAMESPACE = "DiscreteQuant"
 FORBIDDEN = {
-    "sorry": re.compile(r"\bsorry\b"),
+    "sorry": re.compile(r"\bsorry(?:Ax)?\b"),
     "admit": re.compile(r"\badmit\b"),
     "native_decide": re.compile(r"\bnative_decide\b"),
-    "axiom declaration": re.compile(r"^\s*(?:private\s+|protected\s+)?axiom\b", re.M),
+    "axiom": re.compile(r"\baxiom\b"),
 }
-_DEPENDS = re.compile(r"'([^']+)' depends on axioms: \[([^\]]*)\]")
-_NONE = re.compile(r"'([^']+)' does not depend on any axioms")
+_DECLARED = re.compile(r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*"
+                       r"(?:theorem|lemma)\s+([^\s:({\[]+)", re.M)
+# a Lean name may itself end in a prime: 'DiscreteQuant.dotProduct_self_nonneg'' depends on ...
+_DEPENDS = re.compile(r"'(\S+)' depends on axioms: \[([^\]]*)\]")
+_NONE = re.compile(r"'(\S+)' does not depend on any axioms")
 _REQUEST = re.compile(r"^#print axioms\s+(\S+)", re.M)
-_BLOCK_COMMENT = re.compile(r"/-.*?-/", re.S)
-_LINE_COMMENT = re.compile(r"--[^\n]*")
+_CHAR = re.compile(r"'(?:\\.|[^\\'\n])'")
 
 
 def strip_comments(source):
-    """Lean source without block and line comments (block comments do not
-    nest in these files)."""
-    return _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", source))
+    """Lean source with comments and the contents of string and character
+    literals removed, read left to right as Lean's lexer does: block
+    comments nest, ``--`` inside a string is not a comment, and ``/-``
+    inside a string or after ``--`` does not open one. Line breaks are
+    kept."""
+    out, i, n, depth = [], 0, len(source), 0
+    while i < n:
+        two = source[i:i + 2]
+        if depth:                                   # inside a (possibly nested) block comment
+            if two == "/-":
+                depth, i = depth + 1, i + 2
+            elif two == "-/":
+                depth, i = depth - 1, i + 2
+            else:
+                out.append("\n" if source[i] == "\n" else "")
+                i += 1
+        elif two == "/-":
+            depth, i = 1, i + 2
+        elif two == "--":
+            while i < n and source[i] != "\n":
+                i += 1
+        elif source[i] == '"':
+            i += 1
+            while i < n and source[i] != '"':
+                i += 2 if source[i] == "\\" else 1
+            out.append('""')
+            i += 1
+        elif source[i] == "'" and not (i and (source[i - 1].isalnum() or source[i - 1] in "_'")) \
+                and _CHAR.match(source, i):
+            out.append("''")
+            i = _CHAR.match(source, i).end()
+        else:
+            out.append(source[i])
+            i += 1
+    return "".join(out)
 
 
 def requested(audit_source):
@@ -78,7 +120,7 @@ def _short(name):
 
 
 def scan_sources(sources):
-    """Problems found in {path: text}: one sentence per forbidden construct."""
+    """Problems found in {path: text}: one sentence per forbidden word."""
     problems = []
     for path, text in sorted(sources.items()):
         code = strip_comments(text)
@@ -88,6 +130,14 @@ def scan_sources(sources):
     return problems
 
 
+def declared(sources):
+    """The theorems and lemmas stated in {path: text}, as written."""
+    names = []
+    for _, text in sorted(sources.items()):
+        names += _DECLARED.findall(strip_comments(text))
+    return names
+
+
 def audit(output, audit_source, sources):
     """(problems, table). ``problems`` is empty when the audit passes;
     ``table`` lists (theorem, axioms) for every theorem asked about."""
@@ -95,6 +145,10 @@ def audit(output, audit_source, sources):
     names = requested(audit_source)
     if not names:
         problems.append("Audit.lean asks about no theorem")
+    for name in declared(sources):
+        if name not in names:
+            problems.append(f"{name}: stated in the sources and not listed in Audit.lean, so its "
+                            "axioms were not checked")
     for name in names:
         if name not in found:
             problems.append(f"{name}: no result, so the proof was not checked")
@@ -121,8 +175,9 @@ def report(problems, table):
     if problems:
         lines += ["FAILED:"] + [f"- {p}" for p in problems]
     else:
-        lines.append("PASSED: every theorem is proved from the standard axioms alone; no sorry, "
-                     "admit, native_decide or declared axiom in the sources.")
+        lines.append("PASSED: every theorem and lemma stated in the sources is listed and is "
+                     "proved from the standard axioms alone, by Lean's own report; the text of "
+                     "the sources contains no sorry, admit, native_decide or axiom.")
     lines += ["", "This checks the mathematics in formal/. The Python implementation is tested, "
                   "not verified."]
     return "\n".join(lines)

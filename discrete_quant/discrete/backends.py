@@ -36,8 +36,8 @@ reference, which the tests and the benchmark both check.
 
 Input domains. Every accumulation backend takes a non-empty block of rows
 of one length, and refuses an empty or ragged block with
-``DimensionError`` before doing anything else. Nothing is truncated or
-coerced on the way in:
+``DimensionError`` before doing anything else. The exact backends truncate
+and coerce nothing on the way in:
 
     reference, block   ints and exact rationals (``Fraction``, decimal
                        strings), as ``Gram`` accepts them; floats and
@@ -47,7 +47,10 @@ coerced on the way in:
                        not, are refused with ``StrictTypeError``
     native strict      ints only, each within int64; a wider one raises
                        ``OverflowError``, as does a sum that overflows
-    float64            ints and floats; approximate by declaration
+    float64            whatever numpy converts to float64: ints and floats,
+                       and also bools, numeric strings and ``Fraction``
+                       values, each rounded to a float. It is approximate
+                       by declaration and makes no claim about its inputs.
 
 The native backends are integer-only on purpose. A block with rational
 values goes to ``reference`` or ``block``; there is no silent fallback

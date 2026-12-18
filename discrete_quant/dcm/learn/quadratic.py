@@ -66,7 +66,8 @@ conditions hold and on what grounds: taken over from the ``Gram`` in
 ``from_gram``, CONSTRUCTED in ``from_observations``, kept by ``select``,
 and VERIFIED once ``establish_psd`` has decided them. It cannot be
 supplied: it is not a constructor argument, ``dataclasses.replace`` gives
-a problem with evidence NONE, and so does a pickle or a copy. A problem
+a problem with evidence NONE, and so does a pickle or a copy; the class
+cannot be subclassed, so the attribute cannot be redefined. A problem
 built from bare matrices starts at NONE and is decided before its first
 fit. The values a problem holds are immutable, so evidence once
 established stays true of them.
@@ -87,7 +88,7 @@ from itertools import combinations
 from math import comb
 
 from ..certify import LinearSystem, PsdEvidence, verify
-from ..core import DcmError, DimensionError, DomainError, Q, ResourceLimit, is_int, require_int
+from ..core import DimensionError, DomainError, Q, ResourceLimit, is_int, require_int
 from ..operators import linalg
 from ..stats.schema import Schema, SchemaError
 from ..stats.sufficient import INTERCEPT, Gram
@@ -179,6 +180,11 @@ class QuadraticProblem:
         for name, value in (("g", g), ("h", h), ("q", Q(self.q)), ("terms", terms),
                             ("y_sum", None if self.y_sum is None else Q(self.y_sum))):
             object.__setattr__(self, name, value)
+
+    def __init_subclass__(cls, **kwargs):
+        """Not subclassable: a subclass could redefine ``evidence`` or the
+        methods that consult it, and with them what a fit may assume."""
+        raise TypeError("QuadraticProblem cannot be subclassed")
 
     def _values(self):
         return (self.g, self.h, self.q, self.n, self.terms, self.response, self.y_sum,
@@ -613,7 +619,7 @@ class Model:
             return notes.result()
         try:
             checker(self, notes, exhaustive, limit)
-        except (DcmError, KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+        except Exception as exc:        # whatever a forged field does when compared or computed with
             notes.bad.append(f"malformed result or parameters: {type(exc).__name__}: {exc}")
         return notes.result()
 

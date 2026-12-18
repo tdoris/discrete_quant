@@ -15,7 +15,13 @@ OK = "[propext, Classical.choice, Quot.sound]"
 AUDIT = "import DiscreteQuant\nopen DiscreteQuant\n#print axioms alpha\n#print axioms Beta.gamma\n"
 GOOD = (f"'DiscreteQuant.alpha' depends on axioms: {OK}\n"
         f"'DiscreteQuant.Beta.gamma' depends on axioms: {OK}\n")
-CLEAN = {"DiscreteQuant/A.lean": "theorem alpha : True := trivial\n"}
+CLEAN = {"DiscreteQuant/A.lean": "theorem alpha : True := trivial\n"
+                                 "theorem Beta.gamma : True := trivial\n"}
+
+
+def source(body):
+    """A source file stating the two audited theorems, plus ``body``."""
+    return {"DiscreteQuant/A.lean": CLEAN["DiscreteQuant/A.lean"] + body}
 
 
 class Audit(unittest.TestCase):
@@ -68,20 +74,60 @@ class Audit(unittest.TestCase):
 
     def test_forbidden_constructs_in_the_sources_fail(self):
         cases = {
-            "sorry": "theorem t : 1 = 1 := by sorry\n",
-            "admit": "theorem t : 1 = 1 := by\n  admit\n",
-            "native_decide": "theorem t : 2 ^ 10 = 1024 := by native_decide\n",
-            "axiom declaration": "axiom cheat : False\n",
+            "sorry": ["def t : 1 = 1 := by sorry\n",
+                      "def t : False := sorryAx _ false\n"],
+            "admit": ["def t : 1 = 1 := by\n  admit\n"],
+            "native_decide": ["def t : 2 ^ 10 = 1024 := by native_decide\n"],
+            "axiom": ["axiom cheat : False\n", "@[simp] axiom cheat : False\n",
+                      "noncomputable axiom cheat : False\n", "unsafe axiom cheat : False\n",
+                      "private axiom cheat : False\n", "namespace N\n  axiom cheat : False\nend N\n"],
         }
-        for what, source in cases.items():
-            problems, _ = audit.audit(GOOD, AUDIT, {"DiscreteQuant/A.lean": source})
-            self.assertEqual(len(problems), 1, what)
-            self.assertIn(what, problems[0])
-        # mentioned in a comment or as part of a longer word: not a use
-        harmless = ("/- no sorry here, and no axiom either -/\n-- admit nothing\n"
-                    "theorem sorry_free : True := trivial\n#print axioms sorry_free\n"
-                    "theorem t (h : axiomatic) : True := trivial\n")
-        self.assertEqual(audit.scan_sources({"A.lean": harmless.replace("axiomatic", "True")}), [])
+        for what, bodies in cases.items():
+            for body in bodies:
+                problems, _ = audit.audit(GOOD, AUDIT, source(body))
+                self.assertEqual(len(problems), 1, body)
+                self.assertIn(f"contains {what}", problems[0])
+
+    def test_comments_and_strings_cannot_hide_code(self):
+        hidden = [
+            'def s := "/-"\ndef t : False := by sorry\n/- a comment -/\n',     # /- in a string
+            "-- see /- below\ndef t : False := by sorry\n/- a comment -/\n",   # /- after --
+            'def t : "--" = "--" ∧ False := ⟨rfl, by sorry⟩\n',                 # -- in a string
+            "/- outer /- inner -/ still a comment -/ def t : False := by sorry\n",   # nesting
+            "def c := '\"'\ndef t : False := by sorry\n",                       # a quote as a character
+            'def s := "a\\"b"\ndef t : False := by sorry\n',                    # an escaped quote
+        ]
+        for body in hidden:
+            problems, _ = audit.audit(GOOD, AUDIT, source(body))
+            self.assertEqual(len(problems), 1, body)
+            self.assertIn("contains sorry", problems[0])
+        # a comment or a string that merely mentions the words is not a use, nor is a longer word
+        harmless = ("/- no sorry here, /- nor nested sorry -/ and no axiom either -/\n"
+                    "-- admit nothing\n"
+                    'def s := "sorry, axiom, native_decide"\n'
+                    "def sorry_free : True := trivial\n"
+                    "def x' : Nat := 1\ndef y := x' + x'\n")
+        self.assertEqual(audit.audit(GOOD, AUDIT, source(harmless))[0], [])
+        self.assertEqual(audit.strip_comments("a -- b\nc /- d\ne -/ f").split(), ["a", "c", "f"])
+
+    def test_every_stated_theorem_must_be_audited(self):
+        extra = source("@[simp] theorem delta : True := trivial\n"
+                       "private lemma eps (x : Nat) : x = x := rfl\n"
+                       "theorem prime' : True := trivial\n")
+        problems, _ = audit.audit(GOOD, AUDIT, extra)
+        self.assertEqual(len(problems), 3)
+        for name, problem in zip(("delta", "eps", "prime'"), problems):
+            self.assertIn(f"{name}: stated in the sources and not listed", problem)
+        self.assertEqual(audit.declared(extra), ["alpha", "Beta.gamma", "delta", "eps", "prime'"])
+        # a statement inside a comment is not a statement
+        self.assertEqual(audit.audit(GOOD, AUDIT, source("/- theorem zeta : True := trivial -/\n"))[0], [])
+
+    def test_names_ending_in_a_prime_are_read(self):
+        listing = AUDIT + "#print axioms prime'\n"
+        out = GOOD + f"'DiscreteQuant.prime'' depends on axioms: {OK}\n"
+        problems, table = audit.audit(out, listing, source("theorem prime' : True := trivial\n"))
+        self.assertEqual(problems, [])
+        self.assertEqual(table[-1], ("prime'", audit.STANDARD))
 
     def test_the_repository_sources_are_clean_and_the_audit_lists_them(self):
         sources = audit.lean_sources()
@@ -89,11 +135,9 @@ class Audit(unittest.TestCase):
         self.assertEqual(audit.scan_sources(sources), [])
         names = audit.requested(audit.read(os.path.join(audit.HERE, "Audit.lean")))
         self.assertEqual(len(names), len(set(names)))
-        self.assertGreaterEqual(len(names), 23)
-        # every audited theorem is stated in the sources
-        code = "\n".join(audit.strip_comments(t) for t in sources.values())
-        for name in names:
-            self.assertRegex(code, r"\b(theorem|lemma)\s+" + name.replace(".", r"\.") + r"\b", name)
+        self.assertGreaterEqual(len(names), 35)
+        # the audit lists exactly the theorems and lemmas the sources state
+        self.assertEqual(sorted(names), sorted(audit.declared(sources)))
 
 
 if __name__ == "__main__":

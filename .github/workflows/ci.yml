@@ -20,6 +20,12 @@ on:
 permissions:
   contents: read
 
+# bash with -e and -o pipefail on every runner, so that a failure on the left
+# of a pipe (python ... | tee ...) fails the step
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -33,8 +39,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Foundation (dcm)
@@ -48,8 +54,8 @@ jobs:
     name: Python tests with numpy and the native kernels
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -83,8 +89,9 @@ jobs:
         run: python -m unittest discover -s discrete_quant/dcm/tests -t .
       - name: Finance (discrete), every backend
         run: |
-          python -m unittest discover -s discrete_quant/discrete/tests -t . 2>&1 | tee result.txt
-          status=${PIPESTATUS[0]}
+          status=0
+          python -m unittest discover -s discrete_quant/discrete/tests -t . > result.txt 2>&1 || status=$?
+          cat result.txt
           {
             echo
             echo "Finance suite with native kernels: $(tail -n 3 result.txt | tr '\n' ' ')"
@@ -101,7 +108,7 @@ jobs:
     name: Lean proofs and axiom audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # Installs the toolchain pinned in formal/lean-toolchain, restores the
       # Mathlib build cache for the revision pinned in formal/lake-manifest.json,
       # and runs `lake build`. A proof that does not check fails here.
@@ -112,12 +119,13 @@ jobs:
           build: true
           test: false
           lint: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       # Fails on sorryAx, on any axiom beyond propext, Classical.choice and
-      # Quot.sound, on a theorem with no result, and on sorry / admit /
-      # native_decide / axiom in the sources. The standard axioms in use are
-      # listed in the job summary.
+      # Quot.sound, on a theorem with no result, on a theorem in the sources
+      # that Audit.lean does not list, and on sorry / admit / native_decide /
+      # axiom in the sources. The standard axioms in use are listed in the job
+      # summary.
       - name: Audit the axioms
         run: python formal/audit.py

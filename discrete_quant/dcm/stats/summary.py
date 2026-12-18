@@ -232,7 +232,9 @@ class LawReport(list):
     """The violations ``check_laws`` found, as a list (empty when there
     were none), with ``untested``: what the given datasets and arguments
     did not exercise. An empty report with a non-empty ``untested`` is not
-    a pass for those laws."""
+    a pass for those laws. The list covers the gaps the checker can see
+    (no datasets, datasets too short for a law, queries without
+    arguments); it cannot say that the datasets given were varied enough."""
 
     def __init__(self, violations=(), untested=()):
         super().__init__(violations)
@@ -266,8 +268,14 @@ def check_laws(summary, datasets, query_args=None, max_permutations=6):
         out.append(Violation(law, detail))
 
     datasets = [list(d) for d in datasets]
+    if not datasets:
+        untested.append("every law: no dataset was given")
+    elif not any(datasets):
+        untested.append("L4 homomorphism: every dataset is empty, so only the empty split was tried")
     if not any(len(d) >= 3 for d in datasets):
         untested.append("L2 associativity: no dataset has three observations")
+    if not s.ordered and not any(len(d) >= 2 for d in datasets):
+        untested.append("L3 commutativity: no dataset has two observations to reorder")
     if s.removable and not any(datasets):
         untested.append("L6 removal: every dataset is empty")
     for name, q in s.queries.items():
@@ -848,7 +856,8 @@ def runs():
             "last": Query(end(-1), direct_end(-1)),
             "count_of": Query(lambda s, v: sum(length for value, length in s if value == v),
                               lambda d, v: d.count(v)),
-            "transition": Query(transition, lambda d, a, b: Counter(zip(d, d[1:]))[(a, b)]),
+            "transition": Query(transition,
+                                lambda d, a, b: sum(1 for u, v in zip(d, d[1:]) if (u, v) == (a, b))),
             "at": Query(lambda s, i: _at(s, i), lambda d, i: _item(d, i), "the i-th observation"),
         },
         complexity="state: one (value, length) pair per run; lift O(1), combine O(1) plus the "

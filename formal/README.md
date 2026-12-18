@@ -20,10 +20,16 @@ python audit.py           # the same, with a verdict; exit status 1 on failure
 `audit.py` (standard library only) runs `Audit.lean` and fails if
 
 - a theorem named there has no result, so its proof was not checked;
+- a `theorem` or `lemma` stated under `DiscreteQuant/` is not named there, so
+  the audit would not reach it;
 - a theorem depends on `sorryAx` (an unfinished proof) or on any axiom other
   than the three standard ones;
-- a source file contains `sorry`, `admit`, `native_decide` or declares an
-  `axiom`.
+- a source file contains the word `sorry`, `sorryAx`, `admit`, `native_decide`
+  or `axiom` outside comments and string literals.
+
+The first three are the decisive check: Lean's kernel reports the axioms of
+every theorem and lemma in the sources. The scan of the text is a second,
+cruder net; it is strict rather than clever and is not a parser of Lean.
 
 The standard axioms in use are reported separately from the verdict, because
 they are expected. `test_audit.py` checks that the script rejects each of those
@@ -33,12 +39,13 @@ cases; it needs no Lean.
   `lean-toolchain`, `lakefile.toml` and `lake-manifest.json`.
 - **Status:** `lake build` succeeds with no errors. The sources contain no
   `sorry`, no `admit`, no `axiom` declaration and no `native_decide`.
-- **Axioms:** `Audit.lean` reports, for each of the 23 theorems listed here,
+- **Axioms:** `Audit.lean` reports, for each of the 23 theorems listed here
+  and the 12 supporting lemmas they use (35 statements, all there are),
   exactly `propext`, `Classical.choice` and `Quot.sound`. These are the three
   axioms of Lean's standard classical logic, which Mathlib uses throughout.
 - **Continuous integration.** The `lean` job of `.github/workflows/ci.yml`
   builds the proofs with the pinned toolchain and Mathlib (from Mathlib's build
-  cache) and runs `audit.py` on every push and pull request. A proof that stops
+  cache) and runs `audit.py` on every push to `master` and every pull request. A proof that stops
   checking, an unfinished proof or a new axiom fails the job. The table of
   theorems and axioms is written to the job summary.
 - A green `lean` job means the statements here are proved. It does not mean the

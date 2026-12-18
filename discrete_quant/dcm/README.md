@@ -52,7 +52,7 @@ A module imports only from the layers below it.
 | L6 | `dcm.codec` | Canonical bytes for schemas, `Gram`, `QuadraticProblem`, linear systems and certificates; validated loading |
 | L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 12,000 lines of source and 4,400 lines of tests (289 tests; the integer-native `Gram` is also tested from the finance package).
+The package has about 12,900 lines of source and 5,600 lines of tests (343 tests; the integer-native `Gram` is also tested from the finance package).
 
 ## The five contracts
 
@@ -150,7 +150,10 @@ feats.centre(["spread", "level"])              # means subtracted; same slopes
 `a + b` can both be called "spread". With a schema, `transform` writes a
 *lineage* into the new schema: `affine-v1:` and the SHA-256 of the source
 columns (names, units, scales, encoding, and the source's own lineage) with the
-exact coefficients and offsets, in canonical form.
+exact coefficients and offsets and the new fields in the order of the map's
+rows, in canonical form. Including the new fields binds each name to its row:
+within one lineage a field name stands for one row of the map, so `select`
+cannot line up unlike columns.
 
 ```python
 u = g.transform([{"a": 1, "b": -1}], fields=["spread"])
@@ -160,8 +163,9 @@ u + v                                          # SchemaError: derived differentl
 
 | Operation | Lineage |
 |---|---|
-| The same map on two blocks with equal source schemas | Equal, so the blocks merge |
+| The same map, with the same new fields, on two blocks with equal source schemas | Equal, so the blocks merge |
 | A different coefficient, offset, source column, source scale or source encoding | Different, whatever the new fields are called |
+| The same rows under different or swapped new names | Different: "spread" would be one row in one block and another in the other |
 | `select`, `rescale`, `as_rational` | Unchanged: the columns are the same quantities |
 | `centre` | An affine map with offsets `-mean`, so blocks centred on different means differ |
 | Composition | A second map starts from the lineage of the first: the same sequence gives the same lineage |
@@ -292,7 +296,10 @@ evidence on those datasets and not a proof.
 
 - **What it could not test is listed, not passed.** The result is a list of
   violations with an `untested` attribute: queries that need arguments none
-  were given for, associativity when no dataset has three observations.
+  were given for, associativity when no dataset has three observations,
+  commutativity when none has two, every law when no dataset was given. The
+  list covers the gaps the checker can see. It cannot say that the datasets
+  were varied enough.
 - **A refusal on one side only is a violation.** `answer` and `direct` are
   evaluated separately. If the state returns a value where the data has no
   answer, or refuses a question the data answers, L5 fails. When both refuse,
@@ -468,6 +475,7 @@ on what grounds that holds:
   - On a `QuadraticProblem`, `evidence` is not a constructor argument.
     `dataclasses.replace`, a pickle and a copy all give a problem with `NONE`.
     The values are immutable.
+  - Neither class can be subclassed, so `evidence` cannot be redefined.
   - Python cannot stop code that writes to private attributes. That is outside
     the contract, and the independent checks below still catch it.
 - Evidence saves repeated work where it is sound to. For a `QuadraticProblem` it

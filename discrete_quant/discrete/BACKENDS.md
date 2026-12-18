@@ -21,15 +21,15 @@ different products.
 ## What each accumulation backend accepts
 
 Every backend takes a non-empty block of rows of one length and refuses an empty
-or ragged block before doing anything else. Nothing is truncated or coerced on
-the way to a kernel.
+or ragged block before doing anything else. The exact backends truncate and
+coerce nothing on the way to a kernel.
 
 | Backend | Values accepted | Refused |
 |---|---|---|
 | `reference`, `block` | Ints and exact rationals (`Fraction`, decimal strings) | Floats, bools |
 | `native` | Ints of any size (Python or numpy integers) | Floats, bools, `Fraction` values even when integral |
 | The bounded kernel alone (`accumulate_native_strict`) | Ints within int64 | The same, and a wider int raises `OverflowError` before the cast |
-| `float64` | Ints and floats | Approximate by declaration |
+| `float64` | Whatever numpy converts to float64: ints and floats, and also bools, numeric strings and `Fraction` values, each rounded | Nothing by type. It is approximate by declaration and makes no claim about its inputs |
 
 The native backends are integer-only on purpose. A block with rational values
 goes to `reference` or `block`; there is no silent move from one input domain

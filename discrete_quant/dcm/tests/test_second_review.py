@@ -883,5 +883,110 @@ class LawChecker(unittest.TestCase):
         self.assertEqual(S.refines(r, t, ["abaca", "acaba", "aab", "aba", "aab"])[0], True)
 
 
+# fields of a result that record how it was computed; no property depends on them
+LABELS = {("lasso", "method"), ("elastic-net", "method")}
+
+
+class ReviewOfTheFixes(unittest.TestCase):
+    """Findings of the independent review of the fixes above."""
+
+    SOURCE = Schema(("a", "b"), "integer", encoding="px-v1", population="days")
+
+    def test_a_field_name_is_bound_to_its_row_of_the_map(self):
+        g1 = Gram.of([(1, 2), (3, 5), (4, 4)], self.SOURCE)
+        g2 = Gram.of([(7, 1), (2, 2)], self.SOURCE)
+        maps = [{"a": 1, "b": -1}, {"a": 1, "b": 1}]
+        a = g1.transform(maps, fields=["spread", "total"])
+        b = g2.transform(maps, fields=["total", "spread"])       # the same rows, names swapped
+        self.assertNotEqual(a.schema.lineage, b.schema.lineage)
+        with self.assertRaises(SchemaError):
+            a + b.select(["spread", "total"])                    # a-b would be added to a+b
+        with self.assertRaises(SchemaError):
+            a.select(["spread"]) + b.select(["spread"])
+        # the same rows under the same names still merge, and select keeps them aligned
+        c = g2.transform(maps, fields=["spread", "total"])
+        both = a.select(["total", "spread"]) + c.select(["total", "spread"])
+        rows = [(1, 2), (3, 5), (4, 4), (7, 1), (2, 2)]
+        self.assertEqual(both.sums, (sum(x + y for x, y in rows), sum(x - y for x, y in rows)))
+        # units and scales of the new fields are part of the binding too
+        d = g2.transform(maps, fields=[Field("spread", "usd"), "total"])
+        self.assertNotEqual(a.schema.lineage, d.schema.lineage)
+
+    def test_check_never_raises_whatever_a_forged_field_does(self):
+        from decimal import Decimal
+
+        class Hostile:
+            def __eq__(self, other):
+                raise RuntimeError("no comparison")
+            __hash__ = None
+
+        prob = QuadraticProblem.from_observations(XS, YS, True)
+        models = [prob.ols(), prob.ridge(2), prob.lasso(1), prob.elastic_net(1, 1),
+                  prob.best_subset(1), prob.lattice(1, 3), prob.certify_ridge(2, [0, 0, 0])]
+        tried, passed = 0, set()
+        for model in models:
+            result = model.result
+            if not dataclasses.is_dataclass(result):
+                continue
+            for f in dataclasses.fields(result):
+                for junk in (Decimal("sNaN"), Hostile(), float("nan"), object()):
+                    forged = Model(model.problem, model.family, model.parameters,
+                                   dataclasses.replace(result, **{f.name: junk}))
+                    report = forged.check(exhaustive=True)       # must not raise
+                    self.assertEqual(forged.verify(exhaustive=True), bool(report))
+                    if report:
+                        passed.add((model.family, f.name))
+                    tried += 1
+        self.assertGreater(tried, 40)
+        # the only fields a check does not read are labels that claim nothing about the answer
+        self.assertLessEqual(passed, LABELS, passed - LABELS)
+
+    def test_the_evidence_carrying_classes_cannot_be_subclassed(self):
+        with self.assertRaises(TypeError):
+            class Trusting(QuadraticProblem):
+                evidence = property(lambda self: PsdEvidence.VERIFIED, lambda self, v: None)
+        with self.assertRaises(TypeError):
+            class Loose(Gram):
+                evidence = PsdEvidence.VERIFIED
+
+    def test_a_claim_that_could_not_be_read_back_is_not_written(self):
+        from discrete_quant.dcm.certify import LinearSystem
+        from discrete_quant.dcm.codec import Claim
+        system = LinearSystem(((1, 2), (2, 1)), (1, 1))
+        claim = Claim(system, L.solve(system.a, system.h))
+        self.assertEqual(codec.loads(codec.dumps(claim)), claim)
+        with self.assertRaises(codec.CodecError):
+            codec.dumps(Claim(claim, claim.result))              # a claim about a claim
+        with self.assertRaises(codec.CodecError):
+            codec.dumps(Claim(system, system))                   # the result is not a certificate
+        # a certificate held as lists has the bytes of the tuple form, and loads as it
+        listed = L.Inconsistent([1, 2])
+        self.assertEqual(codec.dumps(listed), codec.dumps(L.Inconsistent((1, 2))))
+        self.assertEqual(codec.loads(codec.dumps(listed)), L.Inconsistent((1, 2)))
+
+    def test_the_law_report_names_the_laws_the_data_could_not_exercise(self):
+        def gaps(report):
+            return " ".join(report.untested)
+        self.assertIn("every law", gaps(S.check_laws(S.runs(), [])))
+        self.assertIn("L4", gaps(S.check_laws(S.runs(), [[]])))
+        one = S.check_laws(S.gram(2), [[(1, 2)]])
+        self.assertEqual(list(one), [])
+        self.assertIn("L3", gaps(one))
+        self.assertIn("L2", gaps(one))
+        full = S.check_laws(S.gram(2), [[(1, 2), (3, 4), (5, 6)]])
+        self.assertNotIn("L3", gaps(full))
+        self.assertNotIn("L2", gaps(full))
+        self.assertNotIn("every law", gaps(full))
+
+    def test_runs_counts_transitions_of_unhashable_observations(self):
+        data = [[1], [1], [2], [1], [1]]
+        r = S.runs()
+        state = r.compile(data)
+        self.assertEqual(r.queries["transition"].answer(state, [1], [1]), 2)
+        self.assertEqual(r.queries["transition"].direct(data, [1], [1]), 2)
+        report = S.check_laws(r, [data], {"transition": [([1], [1]), ([1], [2])]})
+        self.assertEqual(list(report), [])
+
+
 if __name__ == "__main__":
     unittest.main()

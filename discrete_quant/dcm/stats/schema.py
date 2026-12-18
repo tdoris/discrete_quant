@@ -32,16 +32,22 @@ new columns from
     the source columns: their names, units and scales, the encoding, and
         the source's own lineage;
     the map: one exact coefficient per source column for each new column,
-        in the source's column order, and one exact offset per new column,
+        in the source's column order, and one exact offset per new column;
+    the new columns: the name, unit and scale given to each, in the order
+        of the map's rows, so that a name is bound to its row,
 
 written canonically (rationals in lowest terms, as strings) and hashed with
 SHA-256: ``affine-v1:<64 hex digits>``. The same map applied to two blocks
 with equal source schemas gives equal schemas, which merge. A different
 coefficient or offset gives a different lineage, which does not, whatever
-the new fields are called. How the other operations treat it:
+the new fields are called. Because the new fields are part of the record,
+the same rows under swapped names are a different lineage too: otherwise
+"spread" could be row 0 in one block and row 1 in another, and a ``select``
+would line them up. How the other operations treat it:
 
     select       keeps the lineage: the columns kept are the same
-                 quantities, identified by their fields
+                 quantities, and within one lineage a field name stands
+                 for one row of the map
     rescale      keeps the lineage; the new scale is recorded in the field
     as_rational  keeps the lineage: the domain is not part of a column's
                  identity
@@ -243,6 +249,9 @@ class Schema:
                        "lineage": self.lineage},
             "maps": [[_ratio(c) for c in row] for row in maps],
             "offsets": [_ratio(c) for c in offsets],
+            # which row each new field names: without this, the same map under swapped
+            # names would share a lineage, and a select could align unlike columns
+            "fields": [{"name": f.name, "unit": f.unit, "scale": _ratio(f.scale)} for f in fields],
         }
         text = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         lineage = LINEAGE_PREFIX + hashlib.sha256(text.encode("ascii")).hexdigest()

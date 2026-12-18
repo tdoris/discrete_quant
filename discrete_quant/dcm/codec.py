@@ -22,7 +22,7 @@ The encoding (format version 2)
 
 The bytes are JSON in a fixed form: UTF-8 without a byte-order mark, ASCII
 only (other characters escaped), object keys sorted, no whitespace, and an
-envelope ``{"body": ..., "format": "dcm", "kind": ..., "version": 1}``.
+envelope ``{"body": ..., "format": "dcm", "kind": ..., "version": 2}``.
 
 * Every mathematical number is a string, never a JSON number, so no reader
   can round it. An integer is its decimal digits with an optional leading
@@ -35,8 +35,11 @@ envelope ``{"body": ..., "format": "dcm", "kind": ..., "version": 1}``.
 * A symmetric matrix is written as its upper triangle, row by row, so an
   asymmetric matrix cannot be expressed. ``dumps`` refuses an object whose
   matrix is not square and symmetric (``Gram.untrusted`` admits such
-  numbers until they are checked) instead of writing half of it: bytes
-  that load always load to an object equal to the one written.
+  numbers until they are checked) instead of writing half of it. What
+  loads has the same canonical bytes as what was written, and is equal to
+  it whenever the original held its vectors and rows as tuples, which is
+  how this package builds every object. (A certificate constructed by
+  hand around lists has the same bytes and loads as the tuple form.)
 * Whether a value was held as an int or as an equal Fraction is not
   recorded: both give the same bytes.
 
@@ -377,6 +380,10 @@ def _dec_psd(body, verify):
 
 
 def _enc_claim(c):
+    if not isinstance(c.problem, (LinearSystem, SymmetricMatrix)):       # what the reader accepts
+        raise CodecError("the problem of a claim is a linear system or a symmetric matrix")
+    if type(c.result) not in _CERTIFICATES:
+        raise CodecError("the result of a claim is a certificate")
     return {"problem": _envelope(c.problem), "result": _envelope(c.result)}
 
 
