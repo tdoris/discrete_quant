@@ -44,7 +44,7 @@ A module imports only from the layers below it.
 | L3 | `dcm.operators` | `linalg` (fraction-free elimination, solve, rank, determinant, inverse, null space, characteristic polynomial, definiteness, Smith invariants, semiring products and closures), `modsolve` (multi-modular and Dixon solvers), `spectral`, `calculus` (differences, summation, falling factorials, Newton interpolation), `transform` (Walsh–Hadamard, number-theoretic transform, exact convolution), `combinatorics`, `aggregate` |
 | L3 | `dcm.certify` | `verify` for linear systems, definiteness, and linear programmes |
 | L4 | `dcm.probability` | `space` (finite spaces, standard pmfs), `bayes` (`Belief`, `Urn`), `markov` (`Kernel`), `sampling` (exact uniform, Bernoulli, discrete sampling, shuffles), `inference` (factor elimination, most probable assignment, model counting, `BayesNet` with interventions) |
-| L4 | `dcm.stats` | `schema` (`Schema`, `Field`: what the columns of a compiled statistic mean), `sufficient` (`Gram`, regression, correlation comparisons), `rank` (Kendall, Spearman), `exact_tests` (binomial, sign, Fisher, permutation, Clopper–Pearson membership) |
+| L4 | `dcm.stats` | `schema` (`Schema`, `Field`: what the columns of a compiled statistic mean), `sufficient` (`Gram`, regression, correlation comparisons), `summary` (the contract a compiled summary meets, its laws, and instances other than the Gram), `rank` (Kendall, Spearman), `exact_tests` (binomial, sign, Fisher, permutation, Clopper–Pearson membership) |
 | L4 | `dcm.information` | `entropy` (entropy, divergence, mutual information in exact form, with comparisons), `coding` (Huffman, Kraft sums, description length) |
 | L4 | `dcm.optimise` | `lp` (exact simplex with dual, Farkas and ray certificates), `search` (integer programmes, knapsack, branch and bound, constraint problems), `qp` (equality-constrained quadratic programmes) |
 | L4 | `dcm.geometry` | `predicates` (orientation, in-circle, intersection, hull, point location), `complex` (simplicial homology with torsion) |
@@ -52,7 +52,7 @@ A module imports only from the layers below it.
 | L6 | `dcm.codec` | Canonical bytes for schemas, `Gram`, `QuadraticProblem`, linear systems and certificates; validated loading |
 | L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 10,500 lines of source and 4,100 lines of tests (263 tests; the integer-native `Gram` is also tested from the finance package).
+The package has about 12,000 lines of source and 4,400 lines of tests (289 tests; the integer-native `Gram` is also tested from the finance package).
 
 ## The five contracts
 
@@ -185,6 +185,76 @@ lasso.verify()          # the optimality conditions, checked again
 - `linear.ols(xs, ys)` compiles and delegates here. The functions that take
   `G` and `h` directly are unchanged.
 
+## Summaries in general
+
+The Gram is one case of a pattern: replace a dataset `D` by a state `T(D)` from
+which a declared family of queries can still be answered, `f(D) = g_f(T(D))`.
+`dcm.stats.summary` states that as a contract and tests instances against it.
+The ideas are standard (sufficient statistics, monoid homomorphisms, mergeable
+summaries); the module is an interface for them, not a new result.
+
+```python
+from discrete_quant.dcm.stats import summary as S
+
+h = S.histogram()
+state = h.merge([h.compile(block) for block in blocks])   # any partition, any order
+h.query(state, "median")
+h.query(state, "runs")                                    # UnsupportedQuery: order was not kept
+S.check_laws(h, [data])                                   # [] when no law fails on this data
+```
+
+A `Summary` declares its observation type, `identity`, `lift`, `combine`,
+optional `remove`, its queries (each with the same question asked of the raw
+data, as the oracle), whether it is exact, whether it is ordered, and its cost.
+
+| Law | Statement | Needed for |
+|---|---|---|
+| L1 identity | `combine(identity, s) = s = combine(s, identity)` | Empty blocks |
+| L2 associativity | `combine(a, combine(b, c)) = combine(combine(a, b), c)` | Any grouping of blocks |
+| L3 commutativity | `combine(a, b) = combine(b, a)` | Any arrival order. Not required of an ordered summary |
+| L4 homomorphism | `T(A + B) = combine(T(A), T(B))` | Any partition of the data |
+| L5 preservation | `answer(T(D)) = direct(D)` for each declared query | The summary being of use |
+| L6 removal | `remove(T(A + {x}), x) = T(A)` | Rolling windows; only where `remove` exists |
+
+`check_laws` tests these on datasets you give it. A pass is evidence on those
+datasets and not a proof.
+
+| Instance | Kind | Queries | Removal |
+|---|---|---|---|
+| `gram(columns)` | Exact, unordered | First and second moments, and so every affine least-squares fit | Checked for consistency; catches some absent rows, not all |
+| `histogram()` | Exact, unordered | Counts, quantiles, median, mode, extremes, distribution function, every moment | Exact, and refused when the value is absent |
+| `power_sums(d)` | Exact, unordered | Raw and central moments up to order `d` | Cannot detect an absent value |
+| `extremes()` | Exact, unordered | Count, minimum, maximum, range | None is possible |
+| `transitions()` | Exact, **ordered** | Counts of consecutive pairs, runs, changes, first and last | None |
+| `float_moments()` | **Approximate** | Mean and variance in float64 | None |
+
+- **Ordered summaries.** `transitions` treats the data as a sequence:
+  `combine(a, b)` means "a, then b", it does not commute, and the state carries
+  the first and last observation so the junction between blocks is counted.
+- **Approximate summaries.** `float_moments` is the contrast case. Float
+  addition is not associative, so its state depends on order and partition, and
+  `check_laws` reports the violations.
+- **Mergeable is not invertible.** `extremes` merges and cannot remove: `{1, 2, 3}`
+  and `{1, 3, 3}` have one state and different states once `1` is taken out.
+  `power_sums` will remove a value that was never added and return the state of
+  no dataset. Removing `2` from the Gram of `{1, 5, 6}` returns exactly the
+  Gram of `{3, 7}`, so no check can object.
+
+**Dataset equivalence.** A summary makes two datasets equivalent when their
+states are equal, and every declared query is constant on a class. A query that
+differs on two equivalent datasets is therefore not a function of the state,
+and cannot be added. The tests carry such witnesses:
+
+| Summary | Equivalent datasets | Query that tells them apart |
+|---|---|---|
+| Gram, one column | `{1, 5, 6}` and `{2, 3, 7}` (same count, sum and sum of squares) | Median (5 and 3), third moment, minimum, maximum |
+| Histogram | `0, 1, 0, 1` and `0, 0, 1, 1` | Number of runs (4 and 2) |
+| Transitions | `a b a c a` and `a c a b a` | Occurrences of `b a c` (1 and 0) |
+
+`separates` checks a witness and `refines` tests on given datasets whether one
+summary remembers at least as much as another. No claim is made that any state
+here is the smallest that preserves its queries.
+
 ## Serialisation
 
 `dcm.codec` writes a compiled object as canonical bytes and reads it back,
@@ -222,6 +292,8 @@ codec.loads(codec.dumps(claim))          # the certificate is verified against i
   `codec.MIGRATIONS`. `dumps` writes the current version only.
 - The finance accumulators are written through `to_gram()` and read back with
   `from_gram()`.
+- Only the kinds listed are serialised. The other summaries of
+  `dcm.stats.summary` have no encoding yet.
 
 ## Number systems
 
@@ -372,6 +444,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_transform.py` | Affine maps of a `Gram` against recompiled rows: rectangular, rank-deficient, composed, centred; fitting in a new feature space |
 | `test_quadratic.py` | Compiled problems against raw-data objectives and the solvers: OLS, ridge, lasso, elastic net, best subset, lattice; rank deficiency, intercepts, metadata |
 | `test_evidence.py` | Evidence of definiteness: trusted constructors, propagation, invalidation, untrusted inputs, resource limits; the integer-solution certificate |
+| `test_summary.py` | The summary contract: laws on every instance, partition and merge invariance, counterexamples for unsupported queries and for removal, dataset equivalence |
 | `test_codec.py` | Canonical bytes: exact round trips, one encoding per object, malformed and non-canonical input, claims verified on load, versions |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |

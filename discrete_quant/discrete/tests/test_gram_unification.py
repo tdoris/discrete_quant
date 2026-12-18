@@ -175,5 +175,42 @@ class Serialisation(unittest.TestCase):
             codec.loads(codec.dumps(tampered.to_gram()))
 
 
+class MomentsAgainstTheSummaryContract(unittest.TestCase):
+    """The finance accumulator, written against the foundation's summary
+    contract and tested by the same laws as the foundation's own instances."""
+
+    def summary(self):
+        from discrete_quant.dcm.stats import summary as S
+
+        def lift(pair):
+            return Moments.from_pairs([pair[0]], [pair[1]])
+
+        def remove(state, pair):
+            out = state.copy()
+            out.remove(*pair)
+            return out
+
+        def direct_slope(data):
+            return Gram.of([list(p) for p in data]).regression(1, [0]).coefficients[1]
+
+        return S, S.Summary(
+            "moments", "a pair of integers", Moments, lift, lambda a, b: a + b,
+            {"count": S.Query(lambda s: s.n, len),
+             "slope": S.Query(lambda s: s.slope(), direct_slope)},
+            remove=remove, complexity="six integers")
+
+    def test_laws_and_agreement_with_the_gram_summary(self):
+        S, moments = self.summary()
+        datasets = [list(zip(*pairs(seed, n=n))) for seed, n in ((1, 30), (2, 3), (3, 12))]
+        self.assertEqual(S.check_laws(moments, datasets), [])
+        gram = S.gram(2)
+        for d in datasets:
+            self.assertEqual(moments.compile(d).to_gram(), gram.compile(d))
+            self.assertEqual(moments.query(moments.compile(d), "slope"), gram.query(gram.compile(d), "slope", 1, 0))
+        # the two summaries induce the same equivalence on these datasets
+        self.assertEqual(S.refines(moments, gram, datasets + [datasets[0][::-1]]), (True, None))
+        self.assertEqual(S.refines(gram, moments, datasets + [datasets[0][::-1]]), (True, None))
+
+
 if __name__ == "__main__":
     unittest.main()
