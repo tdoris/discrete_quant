@@ -14,39 +14,159 @@ merges are integer additions, so results are independent of partitioning and
 evaluation order.
 
 Inputs are typically ``ScaledInt.value`` at a declared scale. Scale is applied
-only at read-out: pass ``scale`` to the variance/covariance accessors.
-Correlation and its predicates are scale-invariant.
+only at read-out. Correlation and its predicates are scale-invariant.
+
+The integers do not say what scale they are at, so an accumulator can carry
+a schema (``pair_schema``, or any two-field integer ``dcm.stats.schema.Schema``)
+naming the two series with their units and scales, the encoding, the
+missing-data policy and the population. With a schema:
+
+  * ``merge`` and ``+`` refuse an accumulator whose schema differs, or that
+    has none: basis-point returns do not merge with hundredths of a basis
+    point. ``SchemaError`` says what differs.
+  * ``update_scaled`` and ``from_scaled`` take ``ScaledInt`` observations and
+    check each scale.
+  * the read-outs use the declared scales; an explicit ``scale`` that
+    disagrees raises ``ScaleMismatchError``.
+  * ``rescaled`` converts exactly to a finer scale.
+
+Without a schema an accumulator behaves as before: the caller passes
+``scale`` at read-out and is responsible for what is merged.
 """
 
 from collections import deque
 from typing import NamedTuple
 
+from ..dcm.stats.schema import INTEGER, Field, Schema, SchemaError, require_same
 from ..dcm.stats.sufficient import Correlation
-from .errors import StrictTypeError, UndefinedError
+from .errors import ScaleMismatchError, StrictTypeError, UndefinedError
 from .radical import RadicalRatio
 from .rational import Rational
 from .strict import require_int
 
 
-class Moments:
-    __slots__ = ("n", "sx", "sy", "qx", "qy", "qxy")
+def integer_schema(schema, width=None):
+    """Check a schema for an integer accumulator: ``width`` fields, the
+    integer domain and whole-number scales. Returns it (None passes)."""
+    if schema is None:
+        return None
+    if not isinstance(schema, Schema):
+        raise StrictTypeError("schema must be a dcm.stats.schema.Schema")
+    if width is not None and len(schema) != width:
+        raise SchemaError(f"the schema has {len(schema)} fields, expected {width}")
+    if schema.domain != INTEGER:
+        raise SchemaError("an integer accumulator needs a schema with the integer domain")
+    if any(s.denominator != 1 for s in schema.scales):
+        raise SchemaError("an integer accumulator needs whole-number scales")
+    return schema
 
-    def __init__(self):
+
+def pair_schema(scale_x, scale_y=None, names=("x", "y"), unit="", encoding="",
+                missing="complete", population=""):
+    """The schema of two integer series held at the given scales
+    (``scale_y`` defaults to ``scale_x``)."""
+    require_int(scale_x, "scale_x")
+    scale_y = scale_x if scale_y is None else require_int(scale_y, "scale_y")
+    nx, ny = names
+    return Schema((Field(nx, unit, scale_x), Field(ny, unit, scale_y)), INTEGER,
+                  encoding, missing, population)
+
+
+def _scaled_value(v, scale, what):
+    # ScaledInt lives in returns.py, which this module does not import
+    if not hasattr(v, "scale") or not hasattr(v, "value") or type(v.scale) is not int:
+        raise StrictTypeError(f"{what} must be a ScaledInt, got {type(v).__name__}")
+    if v.scale != scale:
+        raise ScaleMismatchError(f"{what} has scale {v.scale}; the accumulator holds scale {scale}")
+    return v.value
+
+
+class Moments:
+    __slots__ = ("n", "sx", "sy", "qx", "qy", "qxy", "schema")
+
+    def __init__(self, schema=None):
         self.n = self.sx = self.sy = self.qx = self.qy = self.qxy = 0
+        self.schema = integer_schema(schema, 2)
 
     @classmethod
-    def from_pairs(cls, xs, ys):
+    def from_pairs(cls, xs, ys, schema=None):
         xs, ys = list(xs), list(ys)
         if len(xs) != len(ys):
             raise ValueError("series must be aligned (same length)")
-        m = cls()
+        m = cls(schema)
         for x, y in zip(xs, ys):
             m.update(x, y)
         return m
 
+    @classmethod
+    def from_scaled(cls, xs, ys, **labels):
+        """From two aligned series of ``ScaledInt``. The schema is taken
+        from the scales of the first pair (``labels`` are passed to
+        ``pair_schema``); every later value must have the same scale."""
+        xs, ys = list(xs), list(ys)
+        if len(xs) != len(ys):
+            raise ValueError("series must be aligned (same length)")
+        if not xs:
+            raise ValueError("no observations: the scales are unknown")
+        for v in (xs[0], ys[0]):
+            _scaled_value(v, getattr(v, "scale", None), "an observation")
+        m = cls(pair_schema(xs[0].scale, ys[0].scale, **labels))
+        for x, y in zip(xs, ys):
+            m.update_scaled(x, y)
+        return m
+
     def copy(self):
-        m = Moments()
+        m = Moments(self.schema)
         m.merge(self)
+        return m
+
+    # -- schema ---------------------------------------------------------------
+
+    def __setstate__(self, state):
+        """Also loads a pickle written before the schema slot existed."""
+        slots = state[1] if isinstance(state, tuple) else state
+        self.schema = None
+        for name, value in slots.items():
+            setattr(self, name, value)
+
+    def _declared(self):
+        """The declared (scale_x, scale_y), or None without a schema."""
+        self.schema = integer_schema(self.schema, 2)
+        if self.schema is None:
+            return None
+        sx, sy = self.schema.scales
+        return int(sx), int(sy)
+
+    def _read_scale(self, scale, axis):
+        """The scale for a read-out: the declared one, which an explicit
+        argument may repeat but not contradict; 1 with no schema."""
+        declared = self._declared()
+        if scale is None:
+            return 1 if declared is None else declared[axis]
+        scale = self._scale(scale)
+        if declared is not None and scale != declared[axis]:
+            raise ScaleMismatchError(
+                f"scale {scale} was asked for; the schema declares {declared[axis]}")
+        return scale
+
+    def rescaled(self, scale_x=None, scale_y=None):
+        """The moments of the same observations held at finer scales. Each
+        new scale must be a multiple of the declared one, so that the
+        result is still integer; a coarser scale would need rounding of
+        the observations, which the moments cannot supply."""
+        declared = self._declared()
+        if declared is None:
+            raise SchemaError("moments without a schema have no scales to convert")
+        new = [d if s is None else self._scale(s) for s, d in zip((scale_x, scale_y), declared)]
+        if any(s % d for s, d in zip(new, declared)):
+            raise ScaleMismatchError(
+                f"scales {tuple(new)} are not multiples of the declared {declared}")
+        fx, fy = (s // d for s, d in zip(new, declared))
+        nx, ny = self.schema.names
+        m = Moments(integer_schema(self.schema.rescale({nx: new[0], ny: new[1]})[0], 2))
+        n, sx, sy, qx, qy, qxy = self._state()
+        m.n, m.sx, m.sy = n, sx * fx, sy * fy
+        m.qx, m.qy, m.qxy = qx * fx * fx, qy * fy * fy, qxy * fx * fy
         return m
 
     # -- accumulation --------------------------------------------------------
@@ -60,6 +180,14 @@ class Moments:
         self.qx += x * x
         self.qy += y * y
         self.qxy += x * y
+
+    def update_scaled(self, x, y):
+        """Add one observation given as two ``ScaledInt``; their scales must
+        be the declared ones."""
+        declared = self._declared()
+        if declared is None:
+            raise SchemaError("update_scaled needs a schema: build the accumulator with one")
+        self.update(_scaled_value(x, declared[0], "x"), _scaled_value(y, declared[1], "y"))
 
     def remove(self, x, y):
         """Remove a previously added observation (rolling windows). The caller
@@ -76,10 +204,14 @@ class Moments:
         self.qxy -= x * y
 
     def merge(self, other):
-        """Add the statistics of a disjoint block in place."""
+        """Add the statistics of a disjoint block in place. The block must
+        have the same schema, or none if this accumulator has none."""
         if not isinstance(other, Moments):
             raise StrictTypeError("merge expects Moments")
         other._state()
+        self._declared()
+        other._declared()
+        require_same(self.schema, other.schema, "moments")
         self.n += other.n
         self.sx += other.sx
         self.sy += other.sy
@@ -100,12 +232,16 @@ class Moments:
     def __eq__(self, other):
         if not isinstance(other, Moments):
             return NotImplemented
-        return self._key() == other._key()
+        return self._key() == other._key() and self.schema == other.schema
 
     __hash__ = None  # mutable
 
     def __repr__(self):
-        return "Moments(n={}, sx={}, sy={}, qx={}, qy={}, qxy={})".format(*self._key())
+        text = "Moments(n={}, sx={}, sy={}, qx={}, qy={}, qxy={}".format(*self._key())
+        if self.schema is None:
+            return text + ")"
+        return text + ", fields={})".format(
+            ", ".join(f"{f.name}/{f.scale}" for f in self.schema.fields))
 
     # -- integer numerators --------------------------------------------------
 
@@ -146,35 +282,36 @@ class Moments:
             raise ValueError("scale must be positive")
         return scale
 
-    def mean_x(self, scale=1):
+    def mean_x(self, scale=None):
         self._need(1, "mean")
-        return Rational(self.sx, self.n * self._scale(scale))
+        return Rational(self.sx, self.n * self._read_scale(scale, 0))
 
-    def mean_y(self, scale=1):
+    def mean_y(self, scale=None):
         self._need(1, "mean")
-        return Rational(self.sy, self.n * self._scale(scale))
+        return Rational(self.sy, self.n * self._read_scale(scale, 1))
 
-    def variance_x(self, scale=1):
+    def variance_x(self, scale=None):
         """Sample variance A / (n (n-1) scale^2)."""
         self._need(2, "sample variance")
-        return Rational(self.A, self.n * (self.n - 1) * self._scale(scale) ** 2)
+        return Rational(self.A, self.n * (self.n - 1) * self._read_scale(scale, 0) ** 2)
 
-    def variance_y(self, scale=1):
+    def variance_y(self, scale=None):
         self._need(2, "sample variance")
-        return Rational(self.B, self.n * (self.n - 1) * self._scale(scale) ** 2)
+        return Rational(self.B, self.n * (self.n - 1) * self._read_scale(scale, 1) ** 2)
 
-    def covariance(self, scale_x=1, scale_y=1):
+    def covariance(self, scale_x=None, scale_y=None):
         """Sample covariance C / (n (n-1) scale_x scale_y)."""
         self._need(2, "sample covariance")
         return Rational(
-            self.C, self.n * (self.n - 1) * self._scale(scale_x) * self._scale(scale_y)
+            self.C,
+            self.n * (self.n - 1) * self._read_scale(scale_x, 0) * self._read_scale(scale_y, 1)
         )
 
-    def volatility_x(self, scale=1):
+    def volatility_x(self, scale=None):
         """Sample standard deviation, kept as an exact radical."""
         return RadicalRatio.sqrt_of(self.variance_x(scale))
 
-    def volatility_y(self, scale=1):
+    def volatility_y(self, scale=None):
         return RadicalRatio.sqrt_of(self.variance_y(scale))
 
     @property
@@ -199,6 +336,14 @@ class Moments:
         if self.A == 0:
             raise UndefinedError("OLS slope is undefined when x has zero variance")
         return Rational(self.C, self.A)
+
+    def slope_in_units(self):
+        """OLS slope of y on x in unscaled units: (C / A) * scale_x / scale_y
+        with the declared scales."""
+        declared = self._declared()
+        if declared is None:
+            raise SchemaError("moments without a schema have no scales; use slope()")
+        return self.slope() * Rational(declared[0], declared[1])
 
 
 def _threshold(threshold):
@@ -239,12 +384,12 @@ class RollingMoments:
     """Fixed-length rolling window: add the new observation, subtract the
     expired one. Exactly equal to recomputing from the window contents."""
 
-    def __init__(self, window):
+    def __init__(self, window, schema=None):
         require_int(window, "window")
         if window <= 0:
             raise ValueError("window must be positive")
         self.window = window
-        self.moments = Moments()
+        self.moments = Moments(schema)
         self._buffer = deque()
 
     def update(self, x, y):

@@ -44,14 +44,14 @@ A module imports only from the layers below it.
 | L3 | `dcm.operators` | `linalg` (fraction-free elimination, solve, rank, determinant, inverse, null space, characteristic polynomial, definiteness, Smith invariants, semiring products and closures), `modsolve` (multi-modular and Dixon solvers), `spectral`, `calculus` (differences, summation, falling factorials, Newton interpolation), `transform` (Walsh–Hadamard, number-theoretic transform, exact convolution), `combinatorics`, `aggregate` |
 | L3 | `dcm.certify` | `verify` for linear systems, definiteness, and linear programmes |
 | L4 | `dcm.probability` | `space` (finite spaces, standard pmfs), `bayes` (`Belief`, `Urn`), `markov` (`Kernel`), `sampling` (exact uniform, Bernoulli, discrete sampling, shuffles), `inference` (factor elimination, most probable assignment, model counting, `BayesNet` with interventions) |
-| L4 | `dcm.stats` | `sufficient` (`Gram`, regression, correlation comparisons), `rank` (Kendall, Spearman), `exact_tests` (binomial, sign, Fisher, permutation, Clopper–Pearson membership) |
+| L4 | `dcm.stats` | `schema` (`Schema`, `Field`: what the columns of a compiled statistic mean), `sufficient` (`Gram`, regression, correlation comparisons), `rank` (Kendall, Spearman), `exact_tests` (binomial, sign, Fisher, permutation, Clopper–Pearson membership) |
 | L4 | `dcm.information` | `entropy` (entropy, divergence, mutual information in exact form, with comparisons), `coding` (Huffman, Kraft sums, description length) |
 | L4 | `dcm.optimise` | `lp` (exact simplex with dual, Farkas and ray certificates), `search` (integer programmes, knapsack, branch and bound, constraint problems), `qp` (equality-constrained quadratic programmes) |
 | L4 | `dcm.geometry` | `predicates` (orientation, in-circle, intersection, hull, point location), `complex` (simplicial homology with torsion) |
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 9,400 lines of source and 3,000 lines of tests (205 tests).
+The package has about 9,400 lines of source and 3,200 lines of tests (217 tests).
 
 ## The five contracts
 
@@ -85,6 +85,37 @@ dcm.verify(LinearSystem(((2, 1), (1, 3)), (1, 2)), dcm.solve([[2, 1], [1, 3]], [
 from discrete_quant.dcm.stats.sufficient import Gram
 dcm.aggregate(Gram.of([[1, 2], [2, 4]]), Gram.of([[3, 7]])) == Gram.of([[1, 2], [2, 4], [3, 7]])
 ```
+
+## Schemas
+
+A `Gram` built from a `Schema` knows what its columns are. Statistics combine
+only when their schemas are equal; the same shape is not enough.
+
+```python
+from discrete_quant.dcm.stats.schema import Field, Schema
+from discrete_quant.dcm.stats.sufficient import Gram
+
+bp = Schema((Field("spy", "return", 10**4), Field("tlt", "return", 10**4)), "integer",
+            encoding="floor-v1", missing="complete", population="daily close to close")
+a = Gram.of([[12, -3], [-7, 5]], bp)
+b = Gram.of([[1200, -300]], bp.rescale({"spy": 10**6, "tlt": 10**6})[0])   # hundredths of a bp
+a + b                                              # SchemaError: field 'spy' has scale 10000 against 1000000
+a.rescale({"spy": 10**6, "tlt": 10**6}) + b        # exact
+a.select(["tlt", "spy"])                           # reordered, with its schema
+fit = a.regression("tlt", ["spy"])                 # fit.terms == ("(intercept)", "spy")
+fit.in_units()                                     # coefficients for unscaled values
+bp.to_dict(); bp.digest()                          # plain record, stable identifier
+```
+
+- A schema holds, per column, a name, a unit and a scale (a stored value `v`
+  denotes `v / scale`), and for the object a scalar domain, an encoding label, a
+  missing-data policy, a population label and a format version.
+- A `Gram` built from a bare column count has no schema. It combines only with
+  others that have none; `declare` attaches a schema.
+- `select`, `rescale` and `as_rational` are the only conversions. In the integer
+  domain a rescale must multiply by whole numbers.
+- A schema says what the columns mean. It does not say which observations were
+  compiled, so it cannot detect two overlapping datasets.
 
 ## Number systems
 
@@ -201,6 +232,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_stats_information.py` | Sufficient statistics, rank statistics, exact tests, entropy forms, codes |
 | `test_geometry_dynamics.py` | Predicates, homology of standard complexes, orbits, decision processes |
 | `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
+| `test_schema.py` | Schemas: refused combinations, exact `select` and `rescale`, schema carried through fits, pickles and dict records |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
 

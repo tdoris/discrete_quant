@@ -42,6 +42,7 @@ from .errors import (
     LadderVersionError,
     OffLadderError,
     ScaleMismatchError,
+    SchemaError,
     StrictTypeError,
     UndefinedError,
     UnitMismatchError,
@@ -63,6 +64,7 @@ from .moments import (
     compare_correlations,
     correlation_above,
     moment_bit_bounds,
+    pair_schema,
 )
 from .money import Money
 from .paths import (
@@ -122,4 +124,5 @@ __all__ = [
     "decode_price", "div_round_half_even", "encode_price", "gross_return",
     "log_bin", "log_state", "moment_bit_bounds", "monetary_distance",
     "net_return", "quantise_return", "tick_distance",
+    "SchemaError", "pair_schema",
 ]

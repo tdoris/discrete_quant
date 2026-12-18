@@ -16,6 +16,12 @@ regardless of arithmetic; ``psd_check`` decides it exactly.
 
 Per-instrument scales are supported throughout: pass ``scales`` as a sequence
 and column i is read as x_i / scales[i].
+
+A ``GramAccumulator`` built from a schema (an integer
+``dcm.stats.schema.Schema`` with one field per instrument) knows its
+instruments and their scales. It merges only with an accumulator whose
+schema is equal, its read-outs use the declared scales, and an explicit
+``scales`` that disagrees raises ``ScaleMismatchError``.
 """
 
 from math import lcm
@@ -23,8 +29,9 @@ from typing import NamedTuple
 
 from ..dcm.core import ordering_of
 from ..dcm.operators import linalg
-from .errors import StrictTypeError, UndefinedError
-from .moments import Moments
+from ..dcm.stats.schema import Schema, require_same
+from .errors import ScaleMismatchError, StrictTypeError, UndefinedError
+from .moments import Moments, integer_schema
 from .radical import RadicalRatio
 from ..dcm.scalar.semiring import INTEGER
 from .rational import Rational, semiring_for
@@ -102,33 +109,57 @@ class GramAccumulator:
     the row count n, column sums s and the cross-product matrix Q = X'X."""
 
     def __init__(self, m):
-        _positive_int(m, "m")
+        """``m`` is the number of instruments, or a schema naming them."""
+        if isinstance(m, Schema):
+            self.schema, m = integer_schema(m), len(m)
+        else:
+            self.schema = None
+            _positive_int(m, "m")
         self.m = m
         self.n = 0
         self.s = [0] * m
         self.q = [[0] * m for _ in range(m)]
 
     @classmethod
-    def from_rows(cls, rows):
+    def from_rows(cls, rows, schema=None):
         rows = list(rows)
         if not rows:
             raise ValueError("no rows")
-        acc = cls(len(rows[0]))
+        acc = cls(len(rows[0]) if schema is None else schema)
         for row in rows:
             acc.update(row)
         return acc
 
     @classmethod
-    def from_columns(cls, columns):
+    def from_columns(cls, columns, schema=None):
         columns = [list(c) for c in columns]
         if len({len(c) for c in columns}) != 1:
             raise ValueError("columns must be aligned (same length)")
-        return cls.from_rows(zip(*columns))
+        return cls.from_rows(zip(*columns), schema)
 
     def copy(self):
-        acc = GramAccumulator(self.m)
+        acc = GramAccumulator(self.schema or self.m)
         acc.merge(self)
         return acc
+
+    def __setstate__(self, state):
+        """Also loads a pickle written before accumulators had a schema."""
+        self.schema = None
+        self.__dict__.update(state)
+
+    def _scales(self, scales):
+        """Per-instrument scales for a read-out: the declared ones, which
+        an explicit argument may repeat but not contradict; 1 with no
+        schema."""
+        declared = None
+        if self.schema is not None:
+            declared = [int(x) for x in integer_schema(self.schema).scales]
+        if scales is None:
+            return [1] * self.m if declared is None else declared
+        given = _scale_list(scales, self.m)
+        if declared is not None and given != declared:
+            raise ScaleMismatchError("the scales asked for are not the ones the schema declares")
+        return given
 
     def _apply(self, row, sign):
         row = _int_vector(row, self.m, "row")
@@ -155,6 +186,7 @@ class GramAccumulator:
             raise StrictTypeError("merge expects a GramAccumulator")
         if other.m != self.m:
             raise ValueError("accumulators cover different numbers of instruments")
+        require_same(integer_schema(self.schema), integer_schema(other.schema), "accumulators")
         self.n += other.n
         for i in range(self.m):
             self.s[i] += other.s[i]
@@ -171,7 +203,8 @@ class GramAccumulator:
     def __eq__(self, other):
         if not isinstance(other, GramAccumulator):
             return NotImplemented
-        return (self.m, self.n, self.s, self.q) == (other.m, other.n, other.s, other.q)
+        return ((self.m, self.n, self.s, self.q, self.schema)
+                == (other.m, other.n, other.s, other.q, other.schema))
 
     __hash__ = None
 
@@ -192,38 +225,43 @@ class GramAccumulator:
         return [[n * q[i][j] - s[i] * s[j] for j in range(self.m)] for i in range(self.m)]
 
     def pair_moments(self, i, j):
-        """The bivariate ``Moments`` of instruments i and j."""
-        mo = Moments()
+        """The bivariate ``Moments`` of instruments i and j. With a schema
+        and i != j the result carries the schema of the two fields."""
+        schema = None
+        if self.schema is not None and i != j:
+            names = integer_schema(self.schema).names
+            schema = self.schema.select([names[i], names[j]])
+        mo = Moments(schema)
         mo.n, mo.sx, mo.sy = self.n, self.s[i], self.s[j]
         mo.qx, mo.qy, mo.qxy = self.q[i][i], self.q[j][j], self.q[i][j]
         return mo
 
-    def covariance(self, scales=1):
+    def covariance(self, scales=None):
         """Sample covariance matrix of Rationals, K_ij / (n (n-1) S_i S_j)."""
         self._need(2, "sample covariance")
-        sc = _scale_list(scales, self.m)
+        sc = self._scales(scales)
         d = self.n * (self.n - 1)
         k = self.K()
         return [[Rational(k[i][j], d * sc[i] * sc[j]) for j in range(self.m)]
                 for i in range(self.m)]
 
-    def portfolio_variance(self, v, weight_den=1, scales=1):
+    def portfolio_variance(self, v, weight_den=1, scales=None):
         """Variance of the portfolio with weights v / weight_den:
         v'Kv / (n (n-1) S^2 W^2)."""
         self._need(2, "portfolio variance")
         v = _int_vector(v, self.m, "weights")
         w = _positive_int(weight_den, "weight_den")
-        sc = _scale_list(scales, self.m)
+        sc = self._scales(scales)
         common = lcm(*sc)
         u = [vi * (common // si) for vi, si in zip(v, sc)]
         return Rational(quadratic_form(self.K(), u),
                         self.n * (self.n - 1) * common * common * w * w)
 
-    def portfolio_volatility(self, v, weight_den=1, scales=1):
+    def portfolio_volatility(self, v, weight_den=1, scales=None):
         return RadicalRatio.sqrt_of(self.portfolio_variance(v, weight_den, scales))
 
 
-def compare_portfolio_variance(acc, v1, v2, weight_den1=1, weight_den2=1, scales=1):
+def compare_portfolio_variance(acc, v1, v2, weight_den1=1, weight_den2=1, scales=None):
     """Exact three-way comparison of two portfolios' variances (and so of
     their volatilities), with no square root."""
     a = acc.portfolio_variance(v1, weight_den1, scales)
@@ -231,7 +269,7 @@ def compare_portfolio_variance(acc, v1, v2, weight_den1=1, weight_den2=1, scales
     return ordering_of((a > b) - (a < b))
 
 
-def volatility_within_budget(acc, v, budget, weight_den=1, scales=1, periods=1):
+def volatility_within_budget(acc, v, budget, weight_den=1, scales=None, periods=1):
     """Exact risk-budget predicate: sqrt(periods) * volatility <= budget.
 
     ``budget`` is a non-negative Rational volatility limit and ``periods`` the
@@ -319,7 +357,7 @@ class OlsResult(NamedTuple):
     r_squared: Rational
 
 
-def ols(acc, y, xs, scales=1):
+def ols(acc, y, xs, scales=None):
     """Exact OLS of instrument ``y`` on instruments ``xs`` with an intercept,
     from the accumulator's sufficient statistics (normal equations on K).
 
@@ -330,7 +368,7 @@ def ols(acc, y, xs, scales=1):
     xs = list(xs)
     if y in xs or len(set(xs)) != len(xs) or not xs:
         raise ValueError("regressors must be distinct and exclude the response")
-    sc = _scale_list(scales, acc.m)
+    sc = acc._scales(scales)
     k = acc.K()
     if k[y][y] == 0:
         raise UndefinedError("response has zero variance")

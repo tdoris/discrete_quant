@@ -35,7 +35,7 @@ are specific to this package.
 | `money.py` | `Money`: integer units of a declared quantum and currency | §2 |
 | `ladder.py` | `Ladder`, `TickState`, `encode_price`, `decode_price`, tick and monetary distance | §2 |
 | `returns.py` | `gross_return`, `net_return`, `ScaledInt`, `quantise_return`, `log_bin`, `log_state` | §3 |
-| `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds` | §4, §13 |
+| `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds`, `pair_schema` | §4, §13 |
 | `baselines.py` | Float64 opponents: naive, corrected two-pass, Welford, Chan–Golub–LeVeque pairwise. Outside the strict core. | §4, §11 A1 |
 | `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
 | `realdata.py` | Exact corporate-action-adjusted returns from unadjusted closes, splits and dividends; validation against Bloomberg adjusted closes | §3, §11 |
@@ -71,7 +71,11 @@ conversion).
 - Undefined quantities (correlation of a constant series, variance with n < 2,
   returns from non-positive prices) raise `UndefinedError`. They are never
   encoded as zero or NaN.
-- Scales, currencies, quanta and ladder versions never mix silently.
+- Scales, currencies, quanta and ladder versions never mix silently. `Moments` and
+  `GramAccumulator` hold bare integers, so this holds for them when they are built
+  with a schema (`pair_schema`, `Moments.from_scaled`): accumulators with different
+  series, scales, missing-data policies or populations then refuse to merge
+  (`SchemaError`). Without a schema the caller is responsible, as before.
 
 ## Example
 

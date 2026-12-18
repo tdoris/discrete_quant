@@ -25,6 +25,15 @@ A difference that passes is the statistics of the intended remainder only
 if the membership claim was true. Removing [1] from the data {[0], [2], [5]}
 passes every check and describes no subset of it.
 
+Meaning. A ``Gram`` built from a ``Schema`` (``stats.schema``) knows the
+name, unit and scale of each column, the scalar domain, the encoding, the
+missing-data policy and the population. It combines only with a ``Gram``
+whose schema is equal: the same shape is not enough. A ``Gram`` built from
+a bare column count has no schema and combines only with others that have
+none; ``declare`` attaches one. ``select`` and ``rescale`` are the exact
+conversions between schemas, and columns can be named wherever an index is
+accepted.
+
 A correlation is C / sqrt(A B), which is generally irrational. It is kept
 as the exact triple (C, A, B) in ``Correlation``; thresholds and
 comparisons between two correlations are decided with integer arithmetic,
@@ -36,28 +45,48 @@ from fractions import Fraction
 from ..core import DimensionError, DomainError, Ordering, Q, StrictTypeError, is_int, ordering_of
 from ..operators import linalg
 from ..scalar.algebraic import Algebraic
+from .schema import INTEGER, Schema, SchemaError, require_same
+
+INTERCEPT = "(intercept)"
 
 
 class Gram:
-    __slots__ = ("k", "n", "sums", "cross")
+    __slots__ = ("k", "n", "sums", "cross", "schema")
 
-    def __init__(self, k):
-        if not isinstance(k, int) or k < 1:
-            raise DimensionError("number of columns must be a positive int")
+    def __init__(self, columns):
+        """``columns`` is a ``Schema``, or a column count for statistics
+        that carry no schema."""
+        if isinstance(columns, Schema):
+            self.schema, k = columns, len(columns)
+        else:
+            if not is_int(columns) or columns < 1:
+                raise DimensionError("number of columns must be a positive int")
+            self.schema, k = None, columns
         self.k = k
         self.n = 0
         self.sums = [Fraction(0)] * k
         self.cross = [[Fraction(0)] * k for _ in range(k)]
 
     @classmethod
-    def of(cls, rows):
+    def of(cls, rows, schema=None):
         rows = list(rows)
         if not rows:
             raise DimensionError("no rows")
-        g = cls(len(rows[0]))
+        g = cls(len(rows[0]) if schema is None else schema)
         for r in rows:
             g.add(r)
         return g
+
+    def __setstate__(self, state):
+        """Also loads a pickle written before the schema slot existed."""
+        slots = state[1] if isinstance(state, tuple) else state
+        self.schema = None
+        for name, value in slots.items():
+            setattr(self, name, value)
+
+    def _like(self, schema=None):
+        """An empty Gram over the same columns, or over ``schema``."""
+        return Gram(schema or self.schema or self.k)
 
     def add(self, row, weight=1):
         """Add one observation ``weight`` times. A negative weight removes
@@ -69,6 +98,9 @@ class Gram:
             raise DimensionError("row has the wrong number of columns")
         if not is_int(weight):
             raise StrictTypeError("an observation weight must be an int")
+        if self.schema is not None and self.schema.domain == INTEGER \
+                and any(x.denominator != 1 for x in row):
+            raise SchemaError("the schema declares integer columns")
         if weight < 0:
             n = self.n + weight
             if n < 0:
@@ -93,11 +125,13 @@ class Gram:
     def _same(self, other):
         if not isinstance(other, Gram) or other.k != self.k:
             raise DimensionError("statistics are over different columns")
+        require_same(self.schema, other.schema)
 
     def __add__(self, other):
-        """Statistics of the union of two disjoint datasets."""
+        """Statistics of the union of two disjoint datasets with the same
+        schema. ``SchemaError`` if the schemas differ."""
         self._same(other)
-        out = Gram(self.k)
+        out = self._like()
         out.n = self.n + other.n
         out.sums = [a + b for a, b in zip(self.sums, other.sums)]
         out.cross = [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)]
@@ -111,7 +145,7 @@ class Gram:
         self._same(other)
         if other.n > self.n:
             raise DomainError("cannot remove more observations than are held")
-        out = Gram(self.k)
+        out = self._like()
         out.n = self.n - other.n
         out.sums = [a - b for a, b in zip(self.sums, other.sums)]
         out.cross = [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)]
@@ -142,10 +176,67 @@ class Gram:
         return self
 
     def __eq__(self, other):
-        return (isinstance(other, Gram) and self.k == other.k and self.n == other.n
+        return (isinstance(other, Gram) and self.k == other.k and self.schema == other.schema
+                and self.n == other.n
                 and self.sums == other.sums and self.cross == other.cross)
 
     __hash__ = None
+
+    # -- schema conversions ---------------------------------------------------
+
+    def declare(self, schema):
+        """These statistics with a schema attached. The caller states what
+        the columns are; statistics that already have a schema are changed
+        with ``select`` and ``rescale`` instead."""
+        if self.schema is not None:
+            raise SchemaError("these statistics already have a schema")
+        if not isinstance(schema, Schema):
+            raise StrictTypeError("declare expects a Schema")
+        if len(schema) != self.k:
+            raise DimensionError("the schema has a different number of columns")
+        if schema.domain == INTEGER and any(
+                x.denominator != 1 for x in self.sums + [v for r in self.cross for v in r]):
+            raise SchemaError("the schema declares integer columns")
+        out = Gram(schema)
+        out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
+        return out
+
+    def select(self, columns):
+        """The statistics of a subset of the columns, in the order given.
+        Exact: no observation is read again."""
+        idx = [self._col(c) for c in columns]
+        if not idx:
+            raise DimensionError("no columns selected")
+        if len(set(idx)) != len(idx):
+            raise SchemaError("a column can be selected only once")
+        out = Gram(len(idx) if self.schema is None
+                   else self.schema.select([self.schema.names[i] for i in idx]))
+        out.n = self.n
+        out.sums = [self.sums[i] for i in idx]
+        out.cross = [[self.cross[i][j] for j in idx] for i in idx]
+        return out
+
+    def rescale(self, scales):
+        """The statistics of the same observations stored at other scales:
+        ``scales`` maps column names to new scales. A stored value is
+        multiplied by new / old, so a sum by that factor and a cross-product
+        by the factors of its two columns."""
+        if self.schema is None:
+            raise SchemaError("statistics without a schema have no scales; declare one first")
+        schema, f = self.schema.rescale(scales)
+        out = Gram(schema)
+        out.n = self.n
+        out.sums = [f[i] * v for i, v in enumerate(self.sums)]
+        out.cross = [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)]
+        return out
+
+    def as_rational(self):
+        """The same statistics with the domain declared rational."""
+        if self.schema is None:
+            raise SchemaError("statistics without a schema have no declared domain")
+        out = Gram(self.schema.as_rational())
+        out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
+        return out
 
     def matrix(self):
         """The full (k+1) x (k+1) matrix Z^t Z, ones column first."""
@@ -157,23 +248,27 @@ class Gram:
             raise DomainError(f"needs at least {n} observations, have {self.n}")
 
     def _col(self, i, what="column"):
-        """A measured-column index, 0 <= i < k. Negative indices are refused:
-        in the augmented matrix -1 would not mean the last measured column."""
+        """A measured column as an index 0 <= i < k, from an index or, with
+        a schema, a field name. Negative indices are refused: in the
+        augmented matrix -1 would not mean the last measured column."""
+        if isinstance(i, str):
+            if self.schema is None:
+                raise SchemaError(f"{what} {i!r}: statistics without a schema have no column names")
+            return self.schema.index(i)
         if not is_int(i):
-            raise StrictTypeError(f"{what} index must be an int")
+            raise StrictTypeError(f"{what} index must be an int or a field name")
         if not 0 <= i < self.k:
             raise DimensionError(f"{what} index {i} is outside 0..{self.k - 1}")
         return i
 
     def mean(self, i):
-        self._col(i)
+        i = self._col(i)
         self._need(1)
         return self.sums[i] / self.n
 
     def scatter(self, i, j):
         """n * sum(x y) - sum(x) sum(y): n squared times the covariance."""
-        self._col(i)
-        self._col(j)
+        i, j = self._col(i), self._col(j)
         return self.n * self.cross[i][j] - self.sums[i] * self.sums[j]
 
     def covariance(self, i, j, sample=False):
@@ -193,10 +288,11 @@ class Gram:
     def regression(self, y, xs, intercept=True):
         """Least squares of column y on columns xs. Returns a ``Fit``.
 
-        y and xs index the measured columns, 0 to k-1. The intercept is
-        requested with ``intercept`` and has no index."""
+        y and xs are measured columns: indices 0 to k-1 or, with a schema,
+        field names. The intercept is requested with ``intercept`` and has
+        no index. The fit carries the schema and the names of its terms."""
         xs = [self._col(i, "regressor") for i in xs]
-        self._col(y, "response")
+        y = self._col(y, "response")
         if y in xs:
             raise DomainError("the response cannot also be a regressor")
         self._need(1)
@@ -210,22 +306,44 @@ class Gram:
         beta = res.solution if isinstance(res, linalg.Unique) else res.particular
         rss = z[y + 1][y + 1] - linalg.dot(beta, h)
         tss = z[y + 1][y + 1] - (self.sums[y] ** 2 / self.n if intercept else 0)
-        return Fit(tuple(beta), isinstance(res, linalg.Unique), rss, tss, res)
+        label = (lambda i: i) if self.schema is None else (lambda i: self.schema.names[i])
+        terms = ((INTERCEPT,) if intercept else ()) + tuple(label(i) for i in xs)
+        return Fit(tuple(beta), isinstance(res, linalg.Unique), rss, tss, res,
+                   label(y), terms, self.schema)
 
 
 class Fit:
     """A least-squares fit. ``unique`` is False when the regressors are
     collinear; the coefficients are then one minimiser among a family
-    (``system`` describes it) but ``rss`` is the same for all of them."""
+    (``system`` describes it) but ``rss`` is the same for all of them.
 
-    __slots__ = ("coefficients", "unique", "rss", "tss", "system")
+    ``terms`` names the coefficients in order: ``INTERCEPT`` first when
+    there is one, then the regressors by field name (by index when the
+    statistics had no schema). ``response`` names the fitted column. The
+    coefficients relate stored values; ``in_units`` converts them."""
 
-    def __init__(self, coefficients, unique, rss, tss, system):
+    __slots__ = ("coefficients", "unique", "rss", "tss", "system", "response", "terms", "schema")
+
+    def __init__(self, coefficients, unique, rss, tss, system, response=None, terms=(), schema=None):
         self.coefficients = coefficients
         self.unique = unique
         self.rss = rss
         self.tss = tss
         self.system = system
+        self.response = response
+        self.terms = terms
+        self.schema = schema
+
+    def in_units(self):
+        """The coefficients for values in the fields' units instead of
+        stored values. With scales s (stored = unit value * s), a slope b
+        becomes b * s_x / s_y and the intercept b / s_y."""
+        if self.schema is None:
+            raise SchemaError("a fit without a schema has no scales")
+        scale = dict(zip(self.schema.names, self.schema.scales))
+        sy = scale[self.response]
+        return tuple(b / sy if t == INTERCEPT else b * scale[t] / sy
+                     for b, t in zip(self.coefficients, self.terms))
 
     @property
     def r_squared(self):
