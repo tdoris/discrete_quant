@@ -33,7 +33,10 @@ envelope ``{"body": ..., "format": "dcm", "kind": ..., "version": 1}``.
 * JSON numbers appear only for structure (the format version, a column
   count, a rank) and must be integers.
 * A symmetric matrix is written as its upper triangle, row by row, so an
-  asymmetric matrix cannot be expressed.
+  asymmetric matrix cannot be expressed. ``dumps`` refuses an object whose
+  matrix is not square and symmetric (``Gram.untrusted`` admits such
+  numbers until they are checked) instead of writing half of it: bytes
+  that load always load to an object equal to the one written.
 * Whether a value was held as an int or as an equal Fraction is not
   recorded: both give the same bytes.
 
@@ -167,8 +170,15 @@ def _rows(items, what, width=None):
     return tuple(rows)
 
 
-def _upper(matrix):
-    return [[_num(matrix[i][j]) for j in range(i, len(matrix))] for i in range(len(matrix))]
+def _upper(matrix, what):
+    """The upper triangle of a square symmetric matrix. Anything else is
+    refused: writing a triangle of it would lose the rest."""
+    k = len(matrix)
+    if any(len(row) != k for row in matrix):
+        raise CodecError(f"{what} is not square")
+    if any(matrix[i][j] != matrix[j][i] for i in range(k) for j in range(i)):
+        raise CodecError(f"{what} is not symmetric, so it has no encoding; nothing was written")
+    return [[_num(matrix[i][j]) for j in range(i, k)] for i in range(k)]
 
 
 def _from_upper(items, k, what):
@@ -219,8 +229,13 @@ def _schema_in(data):
 
 
 def _enc_gram(g):
+    if not is_int(g.k) or g.k < 1 or len(g.sums) != g.k or len(g.cross) != g.k:
+        raise CodecError("the sums and cross-products do not match the column count")
+    if not is_int(g.n):
+        raise CodecError("the observation count is not an int")
     return {"k": g.k, "n": _num(g.n), "sums": [_num(v) for v in g.sums],
-            "cross": _upper(g.cross), "schema": _schema_out(g.schema)}
+            "cross": _upper(g.cross, "the matrix of cross-products"),
+            "schema": _schema_out(g.schema)}
 
 
 def _dec_gram(body, verify):
@@ -236,7 +251,11 @@ def _dec_gram(body, verify):
 
 
 def _enc_problem(p):
-    return {"g": _upper(p.g), "h": [_num(v) for v in p.h], "q": _num(p.q), "n": _num(p.n),
+    if len(p.h) != len(p.g) or len(p.terms) != len(p.g):
+        raise CodecError("G, h and the terms do not match")
+    if not is_int(p.n):
+        raise CodecError("the observation count is not an int")
+    return {"g": _upper(p.g, "G"), "h": [_num(v) for v in p.h], "q": _num(p.q), "n": _num(p.n),
             "terms": [_label(t) for t in p.terms],
             "response": None if p.response is None else _label(p.response),
             "y_sum": None if p.y_sum is None else _num(p.y_sum),
@@ -282,10 +301,7 @@ def _dec_system(body, verify):
 
 def _enc_symmetric(s):
     m = [list(r) for r in s.m]
-    if any(len(r) != len(m) for r in m) or any(m[i][j] != m[j][i] for i in range(len(m))
-                                               for j in range(i)):
-        raise CodecError("a symmetric matrix must be square and symmetric")
-    return {"k": len(m), "m": _upper(m)}
+    return {"k": len(m), "m": _upper(m, "the matrix")}
 
 
 def _dec_symmetric(body, verify):

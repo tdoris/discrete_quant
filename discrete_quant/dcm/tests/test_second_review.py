@@ -1,11 +1,12 @@
 """Regression tests for the second review (issues 17 to 25), by issue."""
 
 import pickle
+import random
 import unittest
 from fractions import Fraction as F
 
 from discrete_quant.dcm import codec
-from discrete_quant.dcm.certify import PsdEvidence
+from discrete_quant.dcm.certify import PsdEvidence, SymmetricMatrix
 from discrete_quant.dcm.core import (Budget, DimensionError, DomainError, ResourceLimit,
                                      StrictTypeError)
 from discrete_quant.dcm.learn import lasso, linear
@@ -659,6 +660,73 @@ class AffineLineage(unittest.TestCase):
             g.transform([{"a": F(1, 2)}], fields=["h"]).reinterpret(Schema(("h",), "integer"))
         with self.assertRaises(StrictTypeError):
             g.reinterpret("p,q,r")
+
+
+class CodecSymmetry(unittest.TestCase):
+    """Issue 25: an asymmetric matrix is refused, not written by halves."""
+
+    def test_the_example_of_the_issue(self):
+        g = Gram.untrusted(3, [0, 0], [[1, 0], [9, 1]])
+        for write in (codec.dumps, codec.digest):
+            with self.assertRaises(codec.CodecError) as caught:
+                write(g)
+            self.assertIn("not symmetric", str(caught.exception))
+        # the object it used to be mistaken for is a different one
+        mirror = Gram.untrusted(3, [0, 0], [[1, 0], [0, 1]])
+        self.assertNotEqual(g, mirror)
+        self.assertEqual(codec.loads(codec.dumps(mirror), verify=False), mirror)
+
+    def test_every_upper_triangle_encoder_refuses(self):
+        good = Gram.of([[1, 2], [3, 5], [4, 4]])
+        for cross in ([[1, 2], [3, 4]], [[1, F(1, 2)], [F(1, 3), 1]], [[0, 1], [-1, 0]]):
+            with self.assertRaises(codec.CodecError):
+                codec.dumps(Gram.untrusted(2, [0, 0], cross))
+        # state written behind the interface, which is outside the contract, is still not encoded
+        tampered = Gram.of([[1, 2], [3, 5], [4, 4]])
+        tampered._cross[1][0] += 1
+        tampered._view = None
+        with self.assertRaises(codec.CodecError):
+            codec.dumps(tampered)
+        ragged = Gram.of([[1, 2], [3, 5], [4, 4]])
+        ragged._cross[1] = [1]
+        ragged._view = None
+        with self.assertRaises(codec.CodecError):
+            codec.dumps(ragged)
+        problem = QuadraticProblem.from_gram(good, 1, [0])
+        object.__setattr__(problem, "g", ((3, 8), (9, 26)))
+        with self.assertRaises(codec.CodecError):
+            codec.dumps(problem)
+        for m in (((1, 2), (3, 4)), ((1, 2),), ((1, 2), (2,))):
+            with self.assertRaises(codec.CodecError):
+                codec.dumps(SymmetricMatrix(m))
+        with self.assertRaises(codec.CodecError):                # inside a claim as well
+            codec.dumps(codec.Claim(SymmetricMatrix(((1, 2), (3, 4))), L.psd_check([[1, 0], [0, 1]])))
+
+    def test_round_trips_preserve_equality(self):
+        rng = random.Random(25)
+        for _ in range(40):
+            k = rng.randint(1, 4)
+            cross = [[0] * k for _ in range(k)]
+            for i in range(k):
+                for j in range(i, k):
+                    cross[i][j] = cross[j][i] = F(rng.randint(-9, 9), rng.randint(1, 3))
+            g = Gram.untrusted(rng.randint(-2, 5), [F(rng.randint(-9, 9), rng.randint(1, 2))
+                                                    for _ in range(k)], cross)
+            data = codec.dumps(g)                                # symmetric: has an encoding
+            back = codec.loads(data, verify=False)               # whether or not it describes data
+            self.assertEqual(back, g)
+            self.assertEqual(codec.dumps(back), data)
+        # distinct objects never share bytes: flip one off-diagonal pair
+        a = Gram.untrusted(3, [0, 0], [[1, 2], [2, 1]])
+        b = Gram.untrusted(3, [0, 0], [[1, 3], [3, 1]])
+        self.assertNotEqual(codec.digest(a), codec.digest(b))
+
+    def test_a_symmetric_untrusted_gram_is_written_without_being_verified(self):
+        indefinite = Gram.untrusted(3, [0, 0], [[1, 2], [2, 1]])
+        data = codec.dumps(indefinite)                           # structural checks only
+        with self.assertRaises(codec.CodecError):
+            codec.loads(data)                                    # verified on the way in
+        self.assertEqual(codec.loads(data, verify=False), indefinite)
 
 
 if __name__ == "__main__":
