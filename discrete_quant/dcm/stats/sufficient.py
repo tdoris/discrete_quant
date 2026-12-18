@@ -84,8 +84,15 @@ says on what grounds it holds for this object, as a
 ``establish_psd`` returns the evidence, running the check only when there
 is none; with a budget it can return ``ResourceLimit``, which leaves the
 evidence as it was. CONSTRUCTED is provenance within this process, not a
-proof: writing to ``n``, ``sums`` or ``cross`` directly is not tracked.
-Evidence is not part of equality.
+proof: it holds if the operations of this class are correct. The state is
+bound to it. ``n``, ``sums``, ``cross``, ``schema`` and ``evidence`` are
+read-only, and ``sums`` and ``cross`` are returned as tuples, so the
+numbers change only through ``add``, the arithmetic and the conversions
+here, each of which sets the evidence that is true of its result. Numbers
+from anywhere else enter through ``Gram.untrusted`` with evidence NONE.
+(Python cannot stop code that writes to the private slots; doing so is
+outside the contract, like writing to any object's internals.) Evidence is
+not part of equality.
 
 A correlation is C / sqrt(A B), which is generally irrational. It is kept
 as the exact triple (C, A, B) in ``Correlation``; thresholds and
@@ -121,22 +128,61 @@ def _narrow(v):
 
 
 class Gram:
-    __slots__ = ("k", "n", "sums", "cross", "schema", "evidence")
+    __slots__ = ("_k", "_n", "_sums", "_cross", "_schema", "_evidence", "_view")
 
     def __init__(self, columns):
         """``columns`` is a ``Schema``, or a column count for statistics
         that carry no schema."""
         if isinstance(columns, Schema):
-            self.schema, k = columns, len(columns)
+            self._schema, k = columns, len(columns)
         else:
             if not is_int(columns) or columns < 1:
                 raise DimensionError("number of columns must be a positive int")
-            self.schema, k = None, columns
-        self.k = k
-        self.n = 0
-        self.sums = [0] * k
-        self.cross = [[0] * k for _ in range(k)]
-        self.evidence = PsdEvidence.CONSTRUCTED      # the empty sum of outer products
+            self._schema, k = None, columns
+        self._k = k
+        self._n = 0
+        self._sums = [0] * k
+        self._cross = [[0] * k for _ in range(k)]
+        self._evidence = PsdEvidence.CONSTRUCTED      # the empty sum of outer products
+        self._view = None
+
+    # The state is read through these properties and written only by the
+    # operations of this class, each of which keeps the evidence true of the
+    # numbers. ``sums`` and ``cross`` are tuples: there is nothing to assign to.
+
+    @property
+    def k(self):
+        """The number of measured columns."""
+        return self._k
+
+    @property
+    def n(self):
+        """The observation count."""
+        return self._n
+
+    @property
+    def schema(self):
+        return self._schema
+
+    @property
+    def evidence(self):
+        """On what grounds Z^t Z is positive semidefinite (read-only)."""
+        return self._evidence
+
+    def _views(self):
+        if self._view is None:
+            self._view = (tuple(self._sums), tuple(tuple(r) for r in self._cross))
+        return self._view
+
+    @property
+    def sums(self):
+        """The column sums, as a tuple."""
+        return self._views()[0]
+
+    @property
+    def cross(self):
+        """The cross-products, as a tuple of row tuples."""
+        return self._views()[1]
 
     @classmethod
     def untrusted(cls, n, sums, cross, schema=None):
@@ -147,14 +193,14 @@ class Gram:
         sums = [_exact(v) for v in sums]
         cross = [[_exact(v) for v in row] for row in cross]
         g = cls(len(sums) if schema is None else schema)
-        if len(sums) != g.k or len(cross) != g.k or any(len(r) != g.k for r in cross):
+        if len(sums) != g._k or len(cross) != g._k or any(len(r) != g._k for r in cross):
             raise DimensionError("sums and cross-products do not match the columns")
         if not is_int(n):
             raise StrictTypeError("the observation count must be an int")
-        if g.schema is not None and g.schema.domain == INTEGER \
+        if g._schema is not None and g._schema.domain == INTEGER \
                 and any(type(v) is not int for v in sums + [v for r in cross for v in r]):
             raise SchemaError("the schema declares integer columns")
-        g.n, g.sums, g.cross, g.evidence = n, sums, cross, PsdEvidence.NONE
+        g._n, g._sums, g._cross, g._evidence = n, sums, cross, PsdEvidence.NONE
         return g
 
     @classmethod
@@ -166,16 +212,17 @@ class Gram:
         if not rows:
             raise DimensionError("no rows")
         g = cls(len(rows[0]) if schema is None else schema)
-        k = g.k
+        k = g._k
         if any(len(r) != k for r in rows):
             raise DimensionError("row has the wrong number of columns")
         cols = list(zip(*rows))
         if all(set(map(type, c)) == {int} for c in cols):
-            g.n = len(rows)
-            g.sums = [sum(c) for c in cols]
+            g._n = len(rows)
+            g._sums = [sum(c) for c in cols]
             for i in range(k):
                 for j in range(i, k):
-                    g.cross[i][j] = g.cross[j][i] = sum(map(mul, cols[i], cols[j]))
+                    g._cross[i][j] = g._cross[j][i] = sum(map(mul, cols[i], cols[j]))
+            g._view = None
         else:
             for r in rows:
                 g.add(r)
@@ -184,30 +231,38 @@ class Gram:
     def _set(self, n, sums, cross, evidence):
         """Install computed statistics, with integral values held as ints,
         and the evidence that they are positive semidefinite."""
-        self.n = n
-        self.sums = [_narrow(v) for v in sums]
-        self.cross = [[_narrow(v) for v in r] for r in cross]
-        self.evidence = evidence
+        self._n = n
+        self._sums = [_narrow(v) for v in sums]
+        self._cross = [[_narrow(v) for v in r] for r in cross]
+        self._evidence = evidence
+        self._view = None
         return self
+
+    def _copy(self, schema):
+        """The same numbers and evidence under another schema."""
+        return Gram(schema)._set(self._n, self._sums, self._cross, self._evidence)
 
     def bits(self):
         """The bit length of the widest integer held: the count, and the
         numerators and denominators of the sums and cross-products."""
-        values = [self.n] + list(self.sums) + [v for r in self.cross for v in r]
+        values = [self._n] + list(self._sums) + [v for r in self._cross for v in r]
         return max(max(abs(v.numerator).bit_length(),
                        v.denominator.bit_length() if v.denominator != 1 else 0) for v in values)
 
     def __setstate__(self, state):
         """Also loads a pickle written before the schema slot existed."""
         slots = state[1] if isinstance(state, tuple) else state
-        self.schema = None
-        for name, value in slots.items():
-            setattr(self, name, value)
-        self.evidence = PsdEvidence.NONE         # a pickle is outside this process's control
+        self._schema = None
+        for name, value in slots.items():          # pickles written before the slots were private
+            setattr(self, "_" + name.lstrip("_"), value)
+        self._sums = list(self._sums)
+        self._cross = [list(r) for r in self._cross]
+        self._evidence = PsdEvidence.NONE         # a pickle is outside this process's control
+        self._view = None
 
     def _like(self, schema=None):
         """An empty Gram over the same columns, or over ``schema``."""
-        return Gram(schema or self.schema or self.k)
+        return Gram(schema or self._schema or self._k)
 
     def add(self, row, weight=1):
         """Add one observation ``weight`` times. A negative weight removes
@@ -223,47 +278,48 @@ class Gram:
         if not integers:
             row = [_exact(x) for x in row]
             integers = all(type(x) is int for x in row)
-        if len(row) != self.k:
+        if len(row) != self._k:
             raise DimensionError("row has the wrong number of columns")
         if not is_int(weight):
             raise StrictTypeError("an observation weight must be an int")
-        if not integers and self.schema is not None and self.schema.domain == INTEGER:
+        if not integers and self._schema is not None and self._schema.domain == INTEGER:
             raise SchemaError("the schema declares integer columns")
         if weight < 0:
-            n = self.n + weight
+            n = self._n + weight
             if n < 0:
                 raise DomainError("cannot remove more observations than are held")
-            if any(self.cross[i][i] + weight * x * x < 0 for i, x in enumerate(row)):
+            if any(self._cross[i][i] + weight * x * x < 0 for i, x in enumerate(row)):
                 raise DomainError("the removed observation is not among those held")
             if n == 0 and any(
-                    self.sums[i] + weight * x != 0
-                    or any(self.cross[i][j] + weight * x * y != 0 for j, y in enumerate(row))
+                    self._sums[i] + weight * x != 0
+                    or any(self._cross[i][j] + weight * x * y != 0 for j, y in enumerate(row))
                     for i, x in enumerate(row)):
                 raise DomainError("the removed observations are not the ones held")
-            self.evidence = PsdEvidence.NONE     # a difference is not a sum of outer products
-        self.n += weight
+            self._evidence = PsdEvidence.NONE     # a difference is not a sum of outer products
+        self._view = None
+        self._n += weight
         for i, x in enumerate(row):
-            self.sums[i] += weight * x
-            for j in range(i, self.k):
+            self._sums[i] += weight * x
+            for j in range(i, self._k):
                 v = weight * x * row[j]
-                self.cross[i][j] += v
+                self._cross[i][j] += v
                 if j != i:
-                    self.cross[j][i] += v
+                    self._cross[j][i] += v
         return self
 
     def _same(self, other):
-        if not isinstance(other, Gram) or other.k != self.k:
+        if not isinstance(other, Gram) or other._k != self._k:
             raise DimensionError("statistics are over different columns")
-        require_same(self.schema, other.schema)
+        require_same(self._schema, other._schema)
 
     def __add__(self, other):
         """Statistics of the union of two disjoint datasets with the same
         schema. ``SchemaError`` if the schemas differ."""
         self._same(other)
         return self._like()._set(
-            self.n + other.n, [a + b for a, b in zip(self.sums, other.sums)],
-            [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)],
-            self.evidence.meet(other.evidence))
+            self._n + other._n, [a + b for a, b in zip(self._sums, other._sums)],
+            [[a + b for a, b in zip(r, s)] for r, s in zip(self._cross, other._cross)],
+            self._evidence.meet(other._evidence))
 
     def __sub__(self, other):
         """Remove a sub-dataset the caller knows to be contained in this
@@ -271,11 +327,11 @@ class Gram:
         is necessary for the claim, and does not prove it (see the module
         documentation)."""
         self._same(other)
-        if other.n > self.n:
+        if other._n > self._n:
             raise DomainError("cannot remove more observations than are held")
         out = self._like()._set(
-            self.n - other.n, [a - b for a, b in zip(self.sums, other.sums)],
-            [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)],
+            self._n - other._n, [a - b for a, b in zip(self._sums, other._sums)],
+            [[a - b for a, b in zip(r, s)] for r, s in zip(self._cross, other._cross)],
             PsdEvidence.NONE)                    # re-established by the check below
         try:
             out.check()
@@ -300,12 +356,12 @@ class Gram:
         sentence when one fails (evidence becomes NONE), or a
         ``ResourceLimit`` (evidence unchanged)."""
         problem = None
-        k = self.k
-        if not is_int(self.n) or self.n < 0:
+        k = self._k
+        if not is_int(self._n) or self._n < 0:
             problem = "the observation count is not a non-negative int"
-        elif any(self.cross[i][j] != self.cross[j][i] for i in range(k) for j in range(i)):
+        elif any(self._cross[i][j] != self._cross[j][i] for i in range(k) for j in range(i)):
             problem = "the cross-products are not symmetric"
-        elif self.n == 0 and (any(self.sums) or any(any(r) for r in self.cross)):
+        elif self._n == 0 and (any(self._sums) or any(any(r) for r in self._cross)):
             problem = "non-zero sums with no observations"
         else:
             decision = linalg.psd_decide(self.matrix(), budget)
@@ -313,9 +369,9 @@ class Gram:
                 return decision
             if not decision.is_psd:
                 problem = "the moment matrix is not positive semidefinite"
-            elif decision.rank > self.n:
+            elif decision.rank > self._n:
                 problem = "the moment matrix has a higher rank than the observation count allows"
-        self.evidence = PsdEvidence.NONE if problem else PsdEvidence.VERIFIED
+        self._evidence = PsdEvidence.NONE if problem else PsdEvidence.VERIFIED
         return problem
 
     def establish_psd(self, budget=None):
@@ -324,19 +380,19 @@ class Gram:
         raises ``DomainError`` if the statistics fail; returns
         ``ResourceLimit`` if ``budget`` runs out first, in which case
         nothing has been established."""
-        if self.evidence.established:
-            return self.evidence
+        if self._evidence.established:
+            return self._evidence
         outcome = self._decide(budget)
         if isinstance(outcome, ResourceLimit):
             return outcome
         if outcome is not None:
             raise DomainError(outcome)
-        return self.evidence
+        return self._evidence
 
     def __eq__(self, other):
-        return (isinstance(other, Gram) and self.k == other.k and self.schema == other.schema
-                and self.n == other.n
-                and self.sums == other.sums and self.cross == other.cross)
+        return (isinstance(other, Gram) and self._k == other._k and self._schema == other._schema
+                and self._n == other._n
+                and self._sums == other._sums and self._cross == other._cross)
 
     __hash__ = None
 
@@ -346,19 +402,16 @@ class Gram:
         """These statistics with a schema attached. The caller states what
         the columns are; statistics that already have a schema are changed
         with ``select`` and ``rescale`` instead."""
-        if self.schema is not None:
+        if self._schema is not None:
             raise SchemaError("these statistics already have a schema")
         if not isinstance(schema, Schema):
             raise StrictTypeError("declare expects a Schema")
-        if len(schema) != self.k:
+        if len(schema) != self._k:
             raise DimensionError("the schema has a different number of columns")
         if schema.domain == INTEGER and any(
-                x.denominator != 1 for x in self.sums + [v for r in self.cross for v in r]):
+                x.denominator != 1 for x in self._sums + [v for r in self._cross for v in r]):
             raise SchemaError("the schema declares integer columns")
-        out = Gram(schema)
-        out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
-        out.evidence = self.evidence
-        return out
+        return self._copy(schema)
 
     def select(self, columns):
         """The statistics of a subset of the columns, in the order given.
@@ -368,26 +421,24 @@ class Gram:
             raise DimensionError("no columns selected")
         if len(set(idx)) != len(idx):
             raise SchemaError("a column can be selected only once")
-        out = Gram(len(idx) if self.schema is None
-                   else self.schema.select([self.schema.names[i] for i in idx]))
-        out.n = self.n
-        out.sums = [self.sums[i] for i in idx]
-        out.cross = [[self.cross[i][j] for j in idx] for i in idx]
-        out.evidence = self.evidence             # a principal submatrix of Z^t Z
-        return out
+        out = Gram(len(idx) if self._schema is None
+                   else self._schema.select([self._schema.names[i] for i in idx]))
+        return out._set(self._n, [self._sums[i] for i in idx],
+                        [[self._cross[i][j] for j in idx] for i in idx],
+                        self._evidence)            # a principal submatrix of Z^t Z
 
     def rescale(self, scales):
         """The statistics of the same observations stored at other scales:
         ``scales`` maps column names to new scales. A stored value is
         multiplied by new / old, so a sum by that factor and a cross-product
         by the factors of its two columns."""
-        if self.schema is None:
+        if self._schema is None:
             raise SchemaError("statistics without a schema have no scales; declare one first")
-        schema, f = self.schema.rescale(scales)
+        schema, f = self._schema.rescale(scales)
         return Gram(schema)._set(
-            self.n, [f[i] * v for i, v in enumerate(self.sums)],
-            [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)],
-            self.evidence)
+            self._n, [f[i] * v for i, v in enumerate(self._sums)],
+            [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self._cross)],
+            self._evidence)
 
     def transform(self, columns, offsets=None, fields=None):
         """The statistics of affinely transformed observations.
@@ -406,12 +457,12 @@ class Gram:
         maps = []
         for spec in columns:
             if isinstance(spec, dict):
-                vec = [Fraction(0)] * self.k
+                vec = [Fraction(0)] * self._k
                 for key, coeff in spec.items():
                     vec[self._col(key)] += Q(coeff)
             else:
                 vec = [Q(c) for c in spec]
-                if len(vec) != self.k:
+                if len(vec) != self._k:
                     raise DimensionError("a column map needs one coefficient per existing column")
             maps.append(vec)
         m = len(maps)
@@ -420,7 +471,7 @@ class Gram:
         shift = [Fraction(0)] * m if offsets is None else [Q(c) for c in offsets]
         if len(shift) != m:
             raise DimensionError("one offset per new column is required")
-        if self.schema is None:
+        if self._schema is None:
             if fields is not None:
                 raise SchemaError("statistics without a schema cannot be given fields; declare one first")
             out = Gram(m)
@@ -432,17 +483,17 @@ class Gram:
                 raise DimensionError("one field per new column is required")
             whole = all(c.denominator == 1 for vec in maps for c in vec) \
                 and all(c.denominator == 1 for c in shift)
-            domain = INTEGER if self.schema.domain == INTEGER and whole else RATIONAL
-            out = Gram(Schema(fields, domain, self.schema.encoding, self.schema.missing,
-                              self.schema.population))
-        n = self.n
-        u = linalg.matvec(maps, self.sums)                               # A s
-        core = linalg.matmul(linalg.matmul(maps, self.cross), linalg.transpose(maps))
+            domain = INTEGER if self._schema.domain == INTEGER and whole else RATIONAL
+            out = Gram(Schema(fields, domain, self._schema.encoding, self._schema.missing,
+                              self._schema.population))
+        n = self._n
+        u = linalg.matvec(maps, self._sums)                               # A s
+        core = linalg.matmul(linalg.matmul(maps, self._cross), linalg.transpose(maps))
         return out._set(
             n, [u[j] + n * shift[j] for j in range(m)],
             [[core[j][l] + u[j] * shift[l] + shift[j] * u[l] + n * shift[j] * shift[l]
               for l in range(m)] for j in range(m)],
-            self.evidence)                       # a congruence keeps what the source had
+            self._evidence)                       # a congruence keeps what the source had
 
     def centre(self, columns=None):
         """The statistics with the mean subtracted from each of ``columns``
@@ -450,72 +501,69 @@ class Gram:
         shift is appended to the encoding label, because centred statistics
         add up only with statistics shifted by the same amounts."""
         self._need(1)
-        chosen = set(range(self.k) if columns is None else (self._col(c) for c in columns))
-        shift = [Fraction(-self.sums[i]) / self.n if i in chosen else Fraction(0)
-                 for i in range(self.k)]
-        identity = [[Fraction(int(i == j)) for i in range(self.k)] for j in range(self.k)]
-        if self.schema is None:
+        chosen = set(range(self._k) if columns is None else (self._col(c) for c in columns))
+        shift = [Fraction(-self._sums[i]) / self._n if i in chosen else Fraction(0)
+                 for i in range(self._k)]
+        identity = [[Fraction(int(i == j)) for i in range(self._k)] for j in range(self._k)]
+        if self._schema is None:
             return self.transform(identity, shift)
-        out = self.transform(identity, shift, self.schema.fields)
-        note = ",".join(f"{self.schema.names[i]}={shift[i]}" for i in sorted(chosen))
-        label = f"{self.schema.encoding};shift({note})" if self.schema.encoding else f"shift({note})"
-        moved = Gram(Schema(out.schema.fields, out.schema.domain, label, out.schema.missing,
-                            out.schema.population))
-        moved.n, moved.sums, moved.cross, moved.evidence = out.n, out.sums, out.cross, out.evidence
+        out = self.transform(identity, shift, self._schema.fields)
+        note = ",".join(f"{self._schema.names[i]}={shift[i]}" for i in sorted(chosen))
+        label = f"{self._schema.encoding};shift({note})" if self._schema.encoding else f"shift({note})"
+        moved = Gram(Schema(out._schema.fields, out._schema.domain, label, out._schema.missing,
+                            out._schema.population))
+        moved._n, moved._sums, moved._cross, moved._evidence = out._n, out._sums, out._cross, out._evidence
         return moved
 
     def as_rational(self):
         """The same statistics with the domain declared rational."""
-        if self.schema is None:
+        if self._schema is None:
             raise SchemaError("statistics without a schema have no declared domain")
-        out = Gram(self.schema.as_rational())
-        out.n, out.sums, out.cross = self.n, list(self.sums), [list(r) for r in self.cross]
-        out.evidence = self.evidence
-        return out
+        return self._copy(self._schema.as_rational())
 
     def matrix(self):
         """The full (k+1) x (k+1) matrix Z^t Z, ones column first."""
-        top = [Fraction(self.n)] + [Fraction(v) for v in self.sums]
-        return [top] + [[Fraction(self.sums[i])] + [Fraction(v) for v in self.cross[i]]
-                        for i in range(self.k)]
+        top = [Fraction(self._n)] + [Fraction(v) for v in self._sums]
+        return [top] + [[Fraction(self._sums[i])] + [Fraction(v) for v in self._cross[i]]
+                        for i in range(self._k)]
 
     def _need(self, n):
-        if self.n < n:
-            raise DomainError(f"needs at least {n} observations, have {self.n}")
+        if self._n < n:
+            raise DomainError(f"needs at least {n} observations, have {self._n}")
 
     def _col(self, i, what="column"):
         """A measured column as an index 0 <= i < k, from an index or, with
         a schema, a field name. Negative indices are refused: in the
         augmented matrix -1 would not mean the last measured column."""
         if isinstance(i, str):
-            if self.schema is None:
+            if self._schema is None:
                 raise SchemaError(f"{what} {i!r}: statistics without a schema have no column names")
-            return self.schema.index(i)
+            return self._schema.index(i)
         if not is_int(i):
             raise StrictTypeError(f"{what} index must be an int or a field name")
-        if not 0 <= i < self.k:
-            raise DimensionError(f"{what} index {i} is outside 0..{self.k - 1}")
+        if not 0 <= i < self._k:
+            raise DimensionError(f"{what} index {i} is outside 0..{self._k - 1}")
         return i
 
     def mean(self, i):
         i = self._col(i)
         self._need(1)
-        return Fraction(self.sums[i]) / self.n
+        return Fraction(self._sums[i]) / self._n
 
     def scatter(self, i, j):
         """n * sum(x y) - sum(x) sum(y): n squared times the covariance."""
         i, j = self._col(i), self._col(j)
-        return self.n * self.cross[i][j] - self.sums[i] * self.sums[j]
+        return self._n * self._cross[i][j] - self._sums[i] * self._sums[j]
 
     def covariance(self, i, j, sample=False):
         self._need(2 if sample else 1)
-        return Fraction(self.scatter(i, j)) / (self.n * (self.n - 1 if sample else self.n))
+        return Fraction(self.scatter(i, j)) / (self._n * (self._n - 1 if sample else self._n))
 
     def variance(self, i, sample=False):
         return self.covariance(i, i, sample)
 
     def covariance_matrix(self, sample=False):
-        return [[self.covariance(i, j, sample) for j in range(self.k)] for i in range(self.k)]
+        return [[self.covariance(i, j, sample) for j in range(self._k)] for i in range(self._k)]
 
     def correlation(self, i, j):
         self._need(2)
@@ -541,11 +589,11 @@ class Gram:
             raise DomainError("normal equations are inconsistent")  # cannot happen for a Gram matrix
         beta = res.solution if isinstance(res, linalg.Unique) else res.particular
         rss = z[y + 1][y + 1] - linalg.dot(beta, h)
-        tss = z[y + 1][y + 1] - (Fraction(self.sums[y]) ** 2 / self.n if intercept else 0)
-        label = (lambda i: i) if self.schema is None else (lambda i: self.schema.names[i])
+        tss = z[y + 1][y + 1] - (Fraction(self._sums[y]) ** 2 / self._n if intercept else 0)
+        label = (lambda i: i) if self._schema is None else (lambda i: self._schema.names[i])
         terms = ((INTERCEPT,) if intercept else ()) + tuple(label(i) for i in xs)
         return Fit(tuple(beta), isinstance(res, linalg.Unique), rss, tss, res,
-                   label(y), terms, self.schema)
+                   label(y), terms, self._schema)
 
 
 class Fit:

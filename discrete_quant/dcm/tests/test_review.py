@@ -400,7 +400,7 @@ class GramInvariants(unittest.TestCase):
         for cut in (1, 7, 20, 39):
             self.assertEqual(whole - Gram.of(rows[:cut]), Gram.of(rows[cut:]))
         empty = whole - whole
-        self.assertEqual((empty.n, empty.sums, empty.matrix()[1][1:]), (0, [0, 0, 0], [0, 0, 0]))
+        self.assertEqual((empty.n, empty.sums, empty.matrix()[1][1:]), (0, (0, 0, 0), [0, 0, 0]))
         window = Gram.of(rows[:5])
         for t in range(5, 40):
             window.add(rows[t]).add(rows[t - 5], weight=-1)
@@ -419,19 +419,16 @@ class GramInvariants(unittest.TestCase):
     def test_check_states_necessary_conditions_only(self):
         self.assertIs(Gram(2).check().n, 0)
         g = Gram.of([[1, 2], [3, 4]])
-        g.cross[0][1] += 1
         with self.assertRaises(DomainError):
-            g.check()                                      # not symmetric
+            Gram.untrusted(g.n, g.sums, [[10, 15], [14, 20]]).check()     # not symmetric
         g = Gram.of([[1], [2]])
-        g.n = 1
         with self.assertRaises(DomainError):
-            g.check()
-        g.n = F(2)
-        with self.assertRaises(DomainError):
-            g.check()
+            Gram.untrusted(1, g.sums, g.cross).check()     # two distinct values, one observation
+        with self.assertRaises(StrictTypeError):
+            Gram.untrusted(F(2), g.sums, g.cross)
         # necessary, not sufficient: [1] was never in {[0], [2], [5]}
         ghost = Gram.of([[0], [2], [5]]) - Gram.of([[1]])
-        self.assertEqual((ghost.n, ghost.sums, ghost.cross), (2, [6], [[28]]))
+        self.assertEqual((ghost.n, ghost.sums, ghost.cross), (2, (6,), ((28,),)))
         self.assertNotIn(ghost, [Gram.of([a, b]) for a in ([0], [2], [5]) for b in ([0], [2], [5])])
 
 

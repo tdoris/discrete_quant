@@ -1,6 +1,8 @@
 """Evidence of positive semidefiniteness on typed objects, and the
 integer-form solution certificate (issue 10)."""
 
+import copy
+import dataclasses
 import pickle
 import random
 import unittest
@@ -8,7 +10,8 @@ from fractions import Fraction as F
 
 from discrete_quant.dcm.certify import Invalid, LinearSystem, PsdEvidence, Valid, verify
 from discrete_quant.dcm.core import Budget, DimensionError, DomainError, ResourceLimit, StrictTypeError
-from discrete_quant.dcm.learn.quadratic import QuadraticProblem
+from discrete_quant.dcm.learn.linear import CertifiedCandidate
+from discrete_quant.dcm.learn.quadratic import Model, QuadraticProblem
 from discrete_quant.dcm.operators import linalg as L
 from discrete_quant.dcm.stats.schema import Schema, SchemaError
 from discrete_quant.dcm.stats.sufficient import Gram
@@ -99,14 +102,59 @@ class GramEvidence(unittest.TestCase):
         with self.assertRaises(SchemaError):
             Gram.untrusted(1, [F(1, 2)], [[F(1, 4)]], Schema(("a",), "integer"))
 
-    def test_check_is_never_skipped_and_detects_tampering(self):
+    def test_the_state_cannot_be_written_from_outside(self):
         g = Gram.of(rows(6))
-        g.cross[0][0] = -1                                       # written from outside: not tracked
+        self.assertIsInstance(g.sums, tuple)
+        self.assertIsInstance(g.cross, tuple)
+        self.assertIsInstance(g.cross[0], tuple)
+        with self.assertRaises(TypeError):
+            g.cross[0][0] = -1
+        with self.assertRaises(TypeError):
+            g.sums[0] = 10 ** 9
+        for name, value in (("n", 1), ("sums", [0] * 3), ("cross", [[-1] * 3] * 3),
+                            ("evidence", VERIFIED), ("schema", None), ("k", 2)):
+            with self.assertRaises(AttributeError):
+                setattr(g, name, value)
+        with self.assertRaises(AttributeError):
+            g.anything_else = 1
+        self.assertEqual(g, Gram.of(rows(6)))
         self.assertIs(g.evidence, CONSTRUCTED)
-        self.assertIs(g.establish_psd(), CONSTRUCTED)            # provenance is believed
+
+    def test_the_views_follow_every_tracked_change(self):
+        data = rows(6)
+        g = Gram.of(data[:3])
+        before = (g.sums, g.cross)
+        g.add(data[3])
+        self.assertNotEqual((g.sums, g.cross), before)
+        self.assertEqual((g.sums, g.cross), (Gram.of(data[:4]).sums, Gram.of(data[:4]).cross))
+        g.add(data[3], weight=-1)
+        self.assertEqual((g.sums, g.cross), before)
+        self.assertIs(g.evidence, NONE)                          # a removal: tracked
+
+    def test_tampered_numbers_enter_as_untrusted_and_are_caught(self):
+        g = Gram.of(rows(6))
+        cross = [list(r) for r in g.cross]
+        cross[0][0] = -1
+        forged = Gram.untrusted(g.n, g.sums, cross)
+        self.assertIs(forged.evidence, NONE)
         with self.assertRaises(DomainError):
-            g.check()                                            # the numbers are not
-        self.assertIs(g.evidence, NONE)
+            forged.establish_psd()
+        with self.assertRaises(DomainError):
+            forged.check()
+        self.assertIs(forged.evidence, NONE)
+        with self.assertRaises(DomainError):                     # and no model is fitted from it
+            QuadraticProblem.from_gram(forged, 2, [0, 1]).ols()
+
+    def test_old_pickles_load_without_evidence(self):
+        g = Gram.of(rows(6))
+        back = pickle.loads(pickle.dumps(g))
+        self.assertEqual(back, g)
+        self.assertIs(back.evidence, NONE)
+        old = Gram.__new__(Gram)                                 # the slot names of earlier versions
+        old.__setstate__((None, {"k": 1, "n": 2, "sums": [3], "cross": [[5]], "schema": None,
+                                 "evidence": VERIFIED}))
+        self.assertEqual(old, Gram.of([[1], [2]]))
+        self.assertIs(old.evidence, NONE)
 
     def test_resource_limit_establishes_nothing(self):
         g = Gram.untrusted(*(lambda s: (s.n, s.sums, s.cross))(Gram.of(rows(7, n=30, k=6))))
@@ -138,8 +186,33 @@ class ProblemEvidence(unittest.TestCase):
         self.assertEqual(bare.establish_psd().evidence, VERIFIED)
         self.assertIs(prob.establish_psd(), prob)
         self.assertIsInstance(bare.establish_psd(Budget(steps=1)), ResourceLimit)
+
+    def test_evidence_cannot_be_supplied(self):
+        xs, ys = [r[:3] for r in self.data], [r[3] for r in self.data]
+        prob = QuadraticProblem.from_observations(xs, ys)
+        args = (prob.g, prob.h, prob.q, prob.n, prob.terms, None, prob.y_sum, None, True)
+        self.assertEqual(QuadraticProblem(*args), prob)
+        with self.assertRaises(TypeError):
+            QuadraticProblem(*args, CONSTRUCTED)                 # not a positional argument
+        with self.assertRaises(TypeError):
+            QuadraticProblem(*args[:5], evidence=VERIFIED)       # nor a keyword
+        with self.assertRaises(ValueError):
+            dataclasses.replace(prob, evidence=VERIFIED)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            prob.evidence = VERIFIED
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            prob.g = ((-1,),)
+        # replacing a value gives a problem with no evidence, which is decided before any fit
+        changed = dataclasses.replace(prob, g=tuple(tuple(-v for v in r) for r in prob.g))
+        self.assertIs(changed.evidence, NONE)
         with self.assertRaises(DomainError):
-            QuadraticProblem(prob.g, prob.h, prob.q, prob.n, prob.terms, evidence="yes")
+            changed.certify_ridge(1, [0] * len(prob))
+        same = dataclasses.replace(prob, response="y")
+        self.assertIs(same.evidence, NONE)
+        self.assertIs(same.ols().problem.evidence, VERIFIED)
+        for copied in (pickle.loads(pickle.dumps(prob)), copy.copy(prob), copy.deepcopy(prob)):
+            self.assertEqual(copied, prob)
+            self.assertIs(copied.evidence, NONE)
 
     def test_statistics_of_no_dataset_are_refused(self):
         # h outside the range of G: no data has these statistics, and the normal equations fail
@@ -161,8 +234,9 @@ class ProblemEvidence(unittest.TestCase):
         trusted = prob.certify_ridge(2, cand)
         self.assertEqual(trusted.parameters["psd"], "constructed")
         bare = QuadraticProblem(prob.g, prob.h, prob.q, prob.n, prob.terms, intercept=True)
-        decided = bare.certify_ridge(2, cand)
-        self.assertEqual(decided.parameters["psd"], "decided")
+        decided = bare.certify_ridge(2, cand)                    # decided before the bound is given
+        self.assertEqual(decided.parameters["psd"], "verified")
+        self.assertIs(decided.problem.evidence, VERIFIED)
         self.assertEqual(trusted.result, decided.result)
         self.assertTrue(trusted.verify() and decided.verify())
         self.assertLessEqual(sum((a - b) ** 2 for a, b in zip(cand, exact)), trusted.result.error_bound_squared)
@@ -182,11 +256,33 @@ class ProblemEvidence(unittest.TestCase):
         with self.assertRaises(DimensionError):
             prob.certify_ridge(2, cand[:2])
 
+    def test_no_route_gives_the_indefinite_matrix_a_bound(self):
+        # issue 18: G = [[-1/2]], lam = 1. A "bound" of 1/4 was obtainable by claiming evidence;
+        # the true squared error of the candidate 1 is 1.
+        indefinite = QuadraticProblem([[F(-1, 2)]], [0], 0, 1, ("a",))
+        self.assertIs(indefinite.evidence, NONE)
+        attempts = [
+            lambda: indefinite.certify_ridge(1, [1]),
+            lambda: dataclasses.replace(indefinite).certify_ridge(1, [1]),
+            lambda: indefinite.select(["a"]).certify_ridge(1, [1]),
+            lambda: pickle.loads(pickle.dumps(indefinite)).certify_ridge(1, [1]),
+            lambda: QuadraticProblem.from_gram(Gram.untrusted(1, [0, 0], [[F(-1, 2), 0], [0, 0]]),
+                                               1, [0], intercept=False).certify_ridge(1, [1]),
+        ]
+        for attempt in attempts:
+            with self.assertRaises(DomainError):
+                attempt()
+
     def test_verify_does_not_rely_on_evidence(self):
-        lying = QuadraticProblem([[F(-1, 2)]], [0], 0, 1, ("a",), evidence=CONSTRUCTED)
-        model = lying.certify_ridge(1, [1])                      # provenance was claimed falsely
-        self.assertEqual(model.result.error_bound_squared, F(1, 4))
-        self.assertFalse(model.verify())                         # the independent check refuses it
+        # a model assembled by hand around an invalid problem: the check decides the numbers
+        indefinite = QuadraticProblem([[F(-1, 2)]], [0], 0, 1, ("a",))
+        forged = CertifiedCandidate((F(1),), (F(1, 2),), F(1, 4), False, F(1))
+        model = Model(indefinite, "ridge-candidate", {"lam": F(1), "penalise": (True,)}, forged)
+        self.assertFalse(model.verify())
+        self.assertIn("not positive semidefinite", model.check().failures[0])
+        # even with the private seal forced, which is outside the contract
+        object.__setattr__(indefinite, "evidence", VERIFIED)
+        self.assertFalse(Model(indefinite, "ridge-candidate", model.parameters, forged).verify())
 
 
 class IntegerSolutionCertificate(unittest.TestCase):

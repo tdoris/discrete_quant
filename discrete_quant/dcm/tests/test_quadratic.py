@@ -217,8 +217,9 @@ class Families(unittest.TestCase):
         cert = self.prob.certify_ridge(1, [0, 0, 0, 0, 0])
         bad = CertifiedCandidate(cert.result.beta, cert.result.residual, F(0), False, cert.result.eigenvalue_bound)
         self.assertFalse(Model(self.prob, "ridge-candidate", cert.parameters, bad).verify())
-        with self.assertRaises(DomainError):
-            Model(self.prob, "spline", {}, m.result).verify()
+        unknown = Model(self.prob, "spline", {}, m.result).check()      # a failure, not an exception
+        self.assertFalse(unknown)
+        self.assertIn("unknown model family", unknown.failures[0])
 
 
 class Metadata(unittest.TestCase):

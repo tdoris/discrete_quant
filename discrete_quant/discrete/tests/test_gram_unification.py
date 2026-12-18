@@ -51,7 +51,7 @@ class IntegerNativeGram(unittest.TestCase):
         self.assertEqual([type(v) for v in g.sums], [F, int])
         self.assertEqual(g, Gram.of([[1, 2], [3, 4], [F(1, 2), 5]]))
         g.add(["0.5", 5])
-        self.assertEqual(g.sums, [5, 16])
+        self.assertEqual(g.sums, (5, 16))
         whole = g + Gram(2)                                              # results are narrowed to ints
         self.assertEqual({type(v) for v in whole.sums}, {int})
         self.assertEqual({type(v) for v in Gram.of([[F(4, 2), "3"]]).sums}, {int})

@@ -111,6 +111,23 @@ for the block paths at 100,000 by 10), and is the slowest exact path.
 **Merging is cheap.** A thousand 5-column blocks merged in 7 ms, with the same
 result in either order.
 
+**Evidence held on a problem saves a decision, and the saving grows with the
+size.** A ridge error bound needs the matrix to be positive semidefinite. A
+problem compiled here from observations already has that established; the same
+numbers supplied as bare matrices are decided first, and nothing is fitted or
+bounded until they pass.
+
+- At 5 coefficients the bound took 0.14 ms with evidence and 0.20 ms without.
+  At 40 it took 5.7 ms against 21 ms.
+- `Model.check`, which verifies the result again and relies on no evidence, was
+  the most expensive of the three at every size (28 ms at 40 coefficients).
+- The two routes returned the same bound in every case, and the check accepted
+  it. Evidence cannot be supplied by a caller, so the fast route is taken only
+  for statistics accumulated or verified in this process.
+
+This table was measured separately from the others, after the change that
+made evidence unforgeable (same machine, same seed, 5 runs).
+
 ## Not measured
 
 - Data arriving as arrays rather than Python lists.
@@ -266,3 +283,20 @@ Python 3.12.7 (CPython), numpy 2.5.5, Windows AMD64, 16 CPUs; native: 128-bit ke
 | solve | p=4, independent, 8-bit denominators, lam=1/10 | float64 | 0.05 (0.05 to 0.07) | 1.8e-16 | 1.0e-16 |
 | solve | p=4, independent, 32-bit denominators, lam=1/10 | float64 | 0.06 (0.06 to 0.08) | 1.2e-27 | 1.2e-16 |
 | solve | p=4, independent, 64-bit denominators, lam=1/10 | float64 | 0.08 (0.07 to 0.10) | 3.8e-47 | 4.9e-17 |
+
+### Ridge error bound: what evidence saves
+
+| Case | Path | Median ms (range) |
+|---|---|---|
+| p=5, independent, lam=1/10 | evidence held | 0.14 (0.13 to 0.18) |
+| p=5, independent, lam=1/10 | validity decided first | 0.20 (0.20 to 0.22) |
+| p=5, independent, lam=1/10 | independent check of the result | 0.24 (0.23 to 0.30) |
+| p=10, independent, lam=1/10 | evidence held | 0.42 (0.42 to 0.43) |
+| p=10, independent, lam=1/10 | validity decided first | 0.62 (0.62 to 0.63) |
+| p=10, independent, lam=1/10 | independent check of the result | 0.80 (0.80 to 0.82) |
+| p=20, independent, lam=1/10 | evidence held | 1.48 (1.47 to 1.53) |
+| p=20, independent, lam=1/10 | validity decided first | 2.56 (2.56 to 2.60) |
+| p=20, independent, lam=1/10 | independent check of the result | 3.70 (3.69 to 3.76) |
+| p=40, independent, lam=1/10 | evidence held | 5.67 (5.60 to 5.75) |
+| p=40, independent, lam=1/10 | validity decided first | 20.73 (16.95 to 23.86) |
+| p=40, independent, lam=1/10 | independent check of the result | 27.60 (27.39 to 27.91) |

@@ -3,10 +3,16 @@
 import unittest
 from fractions import Fraction as F
 
-from discrete_quant.dcm.core import DimensionError
+from discrete_quant.dcm import codec
+from discrete_quant.dcm.certify import PsdEvidence
+from discrete_quant.dcm.core import Budget, DimensionError, DomainError, ResourceLimit
 from discrete_quant.dcm.learn import lasso, linear
-from discrete_quant.dcm.learn.quadratic import QuadraticProblem
+from discrete_quant.dcm.learn import quadratic as Q
+from discrete_quant.dcm.learn.linear import CertifiedCandidate
+from discrete_quant.dcm.learn.quadratic import Model, QuadraticProblem, SubsetFit, unrealisable
+from discrete_quant.dcm.learn.quantised import LatticeFit
 from discrete_quant.dcm.operators import linalg as L
+from discrete_quant.dcm.stats.sufficient import INTERCEPT, Gram
 
 XS = [[1, 4], [2, -1], [3, 5], [5, 2], [8, -3], [9, 7]]
 YS = [3, 1, 7, 6, 2, 11]
@@ -100,6 +106,377 @@ class ElasticNetIntercept(unittest.TestCase):
         for free in ([3], [-1], ["a"], [True]):
             with self.assertRaises(DimensionError):
                 lasso.lasso(p.g, p.h, 1, 1, free)
+
+
+def bare(prob, **changes):
+    """The same numbers as a problem built from bare matrices (no evidence)."""
+    values = dict(g=prob.g, h=prob.h, q=prob.q, n=prob.n, terms=prob.terms, response=prob.response,
+                  y_sum=prob.y_sum, schema=prob.schema, intercept=prob.intercept)
+    values.update(changes)
+    return QuadraticProblem(**values)
+
+
+def too_small(prob):
+    """A q below h^t G^+ h and still positive: no data has it with this G and h."""
+    q = prob.q - prob.ols().rss - 1
+    assert q > 0
+    return q
+
+
+FITS = {
+    "ols": lambda p: p.ols(),
+    "ridge": lambda p: p.ridge(1),
+    "lasso": lambda p: p.lasso(1),
+    "elastic-net": lambda p: p.elastic_net(1, 1),
+    "best-subset": lambda p: p.best_subset(1),
+    "lattice": lambda p: p.lattice(1, 2),
+    "lattice-exhaustive": lambda p: p.lattice(1, 1, exhaustive=True),
+    "ridge-candidate": lambda p: p.certify_ridge(1, [0] * len(p)),
+}
+
+
+class SquaredErrorValidity(unittest.TestCase):
+    """Issue 17: only a squared-error problem is fitted or verified."""
+
+    def refused(self, problem, fragment):
+        for name, fit in FITS.items():
+            with self.assertRaises(DomainError, msg=name) as caught:
+                fit(problem)
+            self.assertIn(fragment, str(caught.exception), name)
+        with self.assertRaises(DomainError):
+            problem.establish_psd()
+
+    def test_the_example_of_the_issue(self):
+        p = QuadraticProblem([[-1]], [0], 0, 1, ("x",))          # objective -b^2: no minimum
+        self.refused(p, "not positive semidefinite")
+        # the old result, assembled by hand: b = 0 solves G b = h and is a maximum
+        forged = Model(p, "ols", {}, L.solve(p.g, p.h))
+        self.assertFalse(forged.verify())
+        self.assertEqual(forged.check().established, ())
+
+    def test_direct_construction(self):
+        good = QuadraticProblem.from_observations(XS, YS)
+        p = len(good)
+        cases = {
+            "not positive semidefinite": [
+                bare(good, q=too_small(good)),                      # q below h^t G^+ h
+                bare(good, g=tuple(tuple(-v for v in r) for r in good.g), intercept=False,
+                     terms=("a", "b", "c"), y_sum=None),
+                QuadraticProblem([[1, 0], [0, 0]], [0, 1], 5, 3, ("a", "b")),   # h outside range(G)
+                QuadraticProblem([[1, 2], [2, 1]], [0, 0], 1, 5, ("a", "b")),   # G indefinite
+            ],
+            "not all zero": [
+                bare(good, n=0, intercept=False, terms=("a", "b", "c"), y_sum=None),
+                QuadraticProblem([[0]], [0], 3, 0, ("a",)),
+                QuadraticProblem([[0]], [0], 0, 0, ("a",), y_sum=2),
+            ],
+            "observation count": [bare(good, n=good.n + 1), bare(good, n=good.n - 1)],
+            "sum of the response": [bare(good, y_sum=good.y_sum + 1)],
+            "is negative": [QuadraticProblem([[1]], [0], -1, 3, ("a",))],
+            "too large": [QuadraticProblem([[4]], [2], 2, 2, ("a",), y_sum=3)],   # 9 > 2 * 2
+            "more than the": [
+                QuadraticProblem([[1, 0], [0, 1]], [0, 0], 1, 2, ("a", "b")),     # rank 3, n = 2
+                bare(good, n=p, intercept=False, terms=("a", "b", "c"), y_sum=None),   # rank 4, n = 3
+            ],
+        }
+        for fragment, problems in cases.items():
+            for problem in problems:
+                self.assertIs(problem.evidence, PsdEvidence.NONE)
+                self.refused(problem, fragment)
+
+    def test_the_empty_problem_is_valid(self):
+        empty = QuadraticProblem([[0, 0], [0, 0]], [0, 0], 0, 0, ("a", "b"), y_sum=0)
+        self.assertIs(empty.establish_psd().evidence, PsdEvidence.VERIFIED)
+        self.assertTrue(empty.ols().verify())
+        self.assertFalse(empty.ols().unique)
+
+    def test_valid_bare_problems_fit_as_before_and_are_decided_once(self):
+        good = QuadraticProblem.from_observations(XS, YS)
+        plain = bare(good)
+        self.assertIs(plain.evidence, PsdEvidence.NONE)
+        for name, fit in FITS.items():
+            a, b = fit(good), fit(plain)
+            self.assertEqual(a.result, b.result, name)
+            self.assertIs(a.problem, good)                       # evidence held: nothing decided
+            self.assertIs(b.problem.evidence, PsdEvidence.VERIFIED)
+            self.assertIs(fit(b.problem).problem, b.problem)     # and not decided again
+            self.assertTrue(a.verify() and b.verify(), name)
+
+    def test_untrusted_gram(self):
+        rows = [x + [y] for x, y in zip(XS, YS)]
+        g = Gram.of(rows)
+        ok = Gram.untrusted(g.n, g.sums, g.cross)
+        fit = QuadraticProblem.from_gram(ok, 2, [0, 1]).ols()
+        self.assertEqual(fit.result, QuadraticProblem.from_gram(g, 2, [0, 1]).ols().result)
+        self.assertIs(fit.problem.evidence, PsdEvidence.VERIFIED)
+        cross = [list(r) for r in g.cross]
+        cross[2][2] -= QuadraticProblem.from_gram(g, 2, [0, 1]).ols().rss + 1
+        self.refused(QuadraticProblem.from_gram(Gram.untrusted(g.n, g.sums, cross), 2, [0, 1]),
+                     "not positive semidefinite")
+        self.refused(QuadraticProblem.from_gram(Gram.untrusted(2, g.sums, g.cross), 2, [0, 1]),
+                     "too large")                                # 30^2 > 2 * 220
+        self.refused(QuadraticProblem.from_gram(Gram.untrusted(0, g.sums, g.cross), 2, [0, 1], False),
+                     "not all zero")
+
+    def test_selection(self):
+        good = QuadraticProblem.from_observations(XS, YS)
+        self.assertIs(good.select([INTERCEPT, 1]).evidence, PsdEvidence.CONSTRUCTED)
+        bad = bare(good, q=too_small(good))
+        for terms in ([INTERCEPT, 0, 1], [1, INTERCEPT, 0]):
+            sub = bad.select(terms)
+            self.assertIs(sub.evidence, PsdEvidence.NONE)
+            self.refused(sub, "not positive semidefinite")
+        # a selection can be valid where the whole is not: it is judged on its own numbers
+        partly = QuadraticProblem([[1, 0], [0, -1]], [0, 0], 1, 3, ("a", "b"))
+        self.refused(partly, "not positive semidefinite")
+        self.assertTrue(partly.select(["a"]).ols().verify())
+
+    def test_codec(self):
+        good = QuadraticProblem.from_observations(XS, YS)
+        for bad in (bare(good, q=too_small(good)), bare(good, n=good.n + 1),
+                    bare(good, y_sum=good.y_sum + 1),
+                    QuadraticProblem([[0]], [0], 3, 0, ("a",)),
+                    QuadraticProblem([[1, 0], [0, 1]], [0, 0], 1, 2, ("a", "b"))):
+            data = codec.dumps(bad)                              # writing claims nothing
+            with self.assertRaises(codec.CodecError):
+                codec.loads(data)
+            loaded = codec.loads(data, verify=False)
+            self.assertEqual(loaded, bad)
+            self.assertIs(loaded.evidence, PsdEvidence.NONE)
+            with self.assertRaises(DomainError):                 # and it still cannot be fitted
+                loaded.ols()
+        back = codec.loads(codec.dumps(good))
+        self.assertIs(back.evidence, PsdEvidence.VERIFIED)
+        self.assertEqual(back.ols().result, good.ols().result)
+
+    def test_resource_limits_are_results_not_decisions(self):
+        plain = bare(QuadraticProblem.from_observations(XS, YS))
+        stopped = plain.ols(Budget(steps=1))
+        self.assertIsInstance(stopped.result, ResourceLimit)
+        self.assertFalse(stopped.solved)
+        self.assertFalse(stopped.verify())
+        self.assertIs(stopped.problem.evidence, PsdEvidence.NONE)
+        self.assertIsInstance(plain.lasso(1, budget=Budget(steps=1)).result, ResourceLimit)
+        self.assertIsInstance(plain.establish_psd(Budget(bits=2)), ResourceLimit)
+        self.assertTrue(plain.ols(Budget(steps=10 ** 6)).verify())
+        # an invalid problem is refused, not reported as a limit, when the budget suffices
+        with self.assertRaises(DomainError):
+            QuadraticProblem([[-1]], [0], 0, 1, ("x",)).ols(Budget(steps=100))
+
+    def test_necessary_is_not_sufficient(self):
+        # passes every condition; one observation with x^2 = 2 is not rational
+        p = QuadraticProblem([[2]], [0], 0, 1, ("x",))
+        self.assertEqual(unrealisable(p.g, p.h, p.q, p.n), None)
+        self.assertIn("necessary", " ".join(p.ols().check().hypotheses))
+
+
+class VerificationStrength(unittest.TestCase):
+    """Issue 22: what a check establishes, and forged results."""
+
+    def setUp(self):
+        self.p = QuadraticProblem.from_observations(XS, YS)
+        self.np = QuadraticProblem.from_observations(XS, YS, intercept=False)
+
+    def test_what_each_family_establishes(self):
+        p = self.p
+        expected = {
+            "ols": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.STATIONARY, Q.GLOBAL_OPTIMUM, Q.UNIQUE},
+            "ridge": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.STATIONARY, Q.GLOBAL_OPTIMUM, Q.UNIQUE},
+            "lasso": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.STATIONARY, Q.GLOBAL_OPTIMUM},
+            "elastic-net": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.STATIONARY, Q.GLOBAL_OPTIMUM},
+            "best-subset": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.STATIONARY},
+            "lattice": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.LOCAL_OPTIMUM},
+            "lattice-exhaustive": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.LOCAL_OPTIMUM},
+            "ridge-candidate": {Q.PROBLEM, Q.FEASIBLE, Q.OBJECTIVE, Q.ERROR_BOUND},
+        }
+        for name, fit in FITS.items():
+            v = fit(p).check()
+            self.assertTrue(v, name)
+            self.assertEqual(set(v.established), expected[name], name)
+            self.assertTrue(v.hypotheses)
+            self.assertEqual(v.failures, ())
+            self.assertTrue(v.has(*expected[name]))
+        with self.assertRaises(DomainError):
+            v.has("optimal")
+        # enumerating again establishes the rest
+        for name in ("best-subset", "lattice-exhaustive"):
+            v = FITS[name](p).check()
+            self.assertEqual([x for x, _ in v.unestablished], [Q.GLOBAL_OPTIMUM, Q.TIES])
+            self.assertFalse(v.has(Q.GLOBAL_OPTIMUM))
+            again = FITS[name](p).check(exhaustive=True)
+            self.assertTrue(again.has(Q.GLOBAL_OPTIMUM, Q.TIES), name)
+            self.assertEqual(again.unestablished, ())
+            limited = FITS[name](p).check(exhaustive=True, limit=1)
+            self.assertTrue(limited)
+            self.assertIn("exceed the limit", limited.unestablished[0][1])
+        # a coordinate search does not say it is global, so nothing is left open
+        self.assertEqual(FITS["lattice"](p).check(exhaustive=True).unestablished, ())
+
+    def test_collinear_least_squares_is_optimal_and_not_unique(self):
+        xs = [[1, 2], [2, 4], [3, 6], [5, 10]]
+        m = QuadraticProblem.from_observations(xs, [1, 2, 2, 4]).ols()
+        v = m.check()
+        self.assertTrue(v.has(Q.GLOBAL_OPTIMUM))
+        self.assertFalse(v.has(Q.UNIQUE))
+        exact = self.p.certify_ridge(2, self.p.ridge(2).beta).check()
+        self.assertTrue(exact.has(Q.ERROR_BOUND, Q.GLOBAL_OPTIMUM, Q.UNIQUE))
+
+    def test_forged_best_subset(self):
+        p, np_ = self.p, self.np
+        zero = (F(0),) * len(np_)
+        # the forgery of the issue: an empty support for a request of size 1, with rss = q
+        forged = Model(np_, "best-subset", {"size": 1}, SubsetFit((), zero, np_.q))
+        self.assertFalse(forged.verify())
+        self.assertIn("not 1 distinct regressors", forged.check().failures[0])
+        real = p.best_subset(1)
+        beta0, rss0 = p._restricted((0,))
+        cases = {
+            "without the intercept": SubsetFit((1,), *p._restricted((1,))),
+            "too few": SubsetFit((0,), beta0, rss0),
+            "too many": SubsetFit((0, 1, 2), *p._restricted((0, 1, 2))),
+            "repeated": SubsetFit((0, 1, 1), real.result.beta, real.result.rss),
+            "out of range": SubsetFit((0, 7), real.result.beta, real.result.rss),
+            "a bool index": SubsetFit((0, True), real.result.beta, real.result.rss),
+            "a list": SubsetFit([0, 1], *p._restricted((0, 1))),
+            "short beta": SubsetFit(real.result.support, real.result.beta[:2], real.result.rss),
+            "float beta": SubsetFit(real.result.support, tuple(float(b) for b in real.result.beta),
+                                    real.result.rss),
+            "not least squares": SubsetFit(real.result.support,
+                                           tuple(b + 1 if b else b for b in real.result.beta),
+                                           real.result.rss),
+            "off the support": SubsetFit((0, 1), p.ols().beta, p.ols().rss),
+            "a false tie": SubsetFit(real.result.support, real.result.beta, real.result.rss,
+                                     ((0, 1), (0, 2))),
+            "ties without itself": SubsetFit(real.result.support, real.result.beta, real.result.rss,
+                                             ((0, 3 - real.result.support[1]),)),
+            "a malformed tie": SubsetFit(real.result.support, real.result.beta, real.result.rss,
+                                         (real.result.support, (0,))),
+        }
+        for name, result in cases.items():
+            v = Model(p, "best-subset", {"size": 1}, result).check()
+            self.assertFalse(v, name)
+            self.assertEqual(v.established, (), name)
+        for size in (-1, 3, True, "1", None):
+            self.assertFalse(Model(p, "best-subset", {"size": size}, real.result).verify())
+        self.assertFalse(Model(p, "best-subset", {}, real.result).verify())
+        # feasible, stationary on its support, and not the best: only enumeration can tell
+        worse = max(((0, 1), (0, 2)), key=lambda s: p._restricted(s)[1])
+        self.assertNotEqual(set(worse), set(real.result.support))
+        suboptimal = Model(p, "best-subset", {"size": 1}, SubsetFit(worse, *p._restricted(worse)))
+        v = suboptimal.check()
+        self.assertTrue(v)                                       # nothing checked was wrong
+        self.assertFalse(v.has(Q.GLOBAL_OPTIMUM))                # and optimality is not claimed
+        self.assertEqual(v.unestablished[0][0], Q.GLOBAL_OPTIMUM)
+        again = suboptimal.check(exhaustive=True)
+        self.assertFalse(again)
+        self.assertIn("smaller rss", again.failures[0])
+        self.assertFalse(suboptimal.verify(exhaustive=True))
+
+    def test_ties_are_validated(self):
+        xs = [[1, 1], [2, 2], [3, 3], [4, 5]]                    # nearly equal columns
+        tied = QuadraticProblem.from_observations([[1, 1], [2, 2], [3, 3]], [1, 2, 4], False)
+        m = tied.best_subset(1)
+        self.assertEqual(set(m.result.ties), {(0,), (1,)})
+        self.assertTrue(m.check(exhaustive=True).has(Q.GLOBAL_OPTIMUM, Q.TIES))
+        missing = SubsetFit(m.result.support, m.result.beta, m.result.rss, (m.result.support,))
+        v = Model(tied, "best-subset", {"size": 1}, missing).check()
+        self.assertTrue(v)                                       # each listed tie is genuine
+        self.assertFalse(Model(tied, "best-subset", {"size": 1}, missing).check(exhaustive=True))
+        del xs
+
+    def test_forged_lattice(self):
+        p = self.np
+        real = p.lattice(F(1, 2), 4, exhaustive=True)
+        r = real.result
+        params = real.parameters
+        self.assertTrue(real.check(exhaustive=True).has(Q.GLOBAL_OPTIMUM, Q.TIES, Q.LOCAL_OPTIMUM))
+        half = tuple(F(v) + F(1, 2) for v in r.multiples)        # fractional multiples
+        beta = tuple(params["step"] * v for v in half)
+        cases = {
+            "fractional multiples": LatticeFit(half, beta, p.objective(beta), True),
+            "integral fractions": LatticeFit(tuple(F(v) for v in r.multiples), r.beta, r.rss, True),
+            "bool multiples": LatticeFit((True, False), (F(1, 2), F(0)),
+                                         p.objective([F(1, 2), 0]), True),
+            "outside the bound": LatticeFit((5, 0), (F(5, 2), F(0)), p.objective([F(5, 2), 0]), True),
+            "wrong dimension": LatticeFit(r.multiples[:1], r.beta[:1], r.rss, True),
+            "beta not step * m": LatticeFit(r.multiples, tuple(b + 1 for b in r.beta), r.rss, True),
+            "wrong rss": LatticeFit(r.multiples, r.beta, r.rss - 1, True),
+            "flag disagrees": LatticeFit(r.multiples, r.beta, r.rss, False),
+            "a false tie": LatticeFit(r.multiples, r.beta, r.rss, True, (r.multiples, (4, 4))),
+            "a fractional tie": LatticeFit(r.multiples, r.beta, r.rss, True, (r.multiples, half)),
+            "a list": LatticeFit(list(r.multiples), r.beta, r.rss, True),
+        }
+        for name, result in cases.items():
+            v = Model(p, "lattice", params, result).check()
+            self.assertFalse(v, name)
+            self.assertEqual(v.established, (), name)
+        for bad in ({"step": 0}, {"step": F(-1, 2)}, {"bound": -1}, {"bound": F(4)}, {"bound": True},
+                    {"step": "x"}):
+            self.assertFalse(Model(p, "lattice", {**params, **bad}, r).verify(), bad)
+        # a lattice point that is not even a coordinate-wise optimum
+        far = (4, -4)
+        beta = tuple(params["step"] * v for v in far)
+        v = Model(p, "lattice", params, LatticeFit(far, beta, p.objective(beta), True)).check()
+        self.assertFalse(v)
+        self.assertIn("coordinate-wise", v.failures[0])
+        # a coordinate-wise optimum that claims to be global: found out only by enumeration
+        ill = QuadraticProblem([[100, 99], [99, 100]], [201, 199], 500, 5, ("a", "b"))
+        local = ill.lattice(1, 6, start=[-6, 6])
+        best = ill.lattice(1, 6, exhaustive=True)
+        if local.result.rss > best.result.rss:
+            claim = LatticeFit(local.result.multiples, local.result.beta, local.result.rss, True)
+            forged = Model(ill.establish_psd(), "lattice", best.parameters, claim)
+            self.assertTrue(forged.check())
+            self.assertFalse(forged.check().has(Q.GLOBAL_OPTIMUM))
+            self.assertFalse(forged.check(exhaustive=True))
+        else:
+            self.fail("the example was meant to have a local optimum that is not global")
+
+    def test_forged_candidates_and_solutions(self):
+        p = self.p
+        cert = p.certify_ridge(1, [0] * len(p))
+        r = cert.result
+        cases = {
+            "exact flag": CertifiedCandidate(r.beta, r.residual, r.error_bound_squared, True,
+                                             r.eigenvalue_bound),
+            "bound": CertifiedCandidate(r.beta, r.residual, F(0), False, r.eigenvalue_bound),
+            "residual": CertifiedCandidate(r.beta, tuple(0 for _ in r.residual), F(0), True,
+                                           r.eigenvalue_bound),
+            "mu too large": CertifiedCandidate(r.beta, r.residual,
+                                               L.dot(r.residual, r.residual) / 10 ** 12, False,
+                                               F(10 ** 6)),
+            "mu not positive": CertifiedCandidate(r.beta, r.residual, r.error_bound_squared, False,
+                                                  F(0)),
+            "length": CertifiedCandidate(r.beta[:1], r.residual, r.error_bound_squared, False,
+                                         r.eigenvalue_bound),
+        }
+        for name, result in cases.items():
+            self.assertFalse(Model(p, "ridge-candidate", cert.parameters, result).verify(), name)
+        las = p.lasso(2)
+        s = las.result
+        for name, result in {
+            "support": lasso.LassoSolution(s.beta, (), s.objective, s.method),
+            "objective": lasso.LassoSolution(s.beta, s.support, s.objective - 1, s.method),
+            "length": lasso.LassoSolution(s.beta[:1], s.support, s.objective, s.method),
+        }.items():
+            self.assertFalse(Model(p, "lasso", las.parameters, result).verify(), name)
+        for params in ({"lam": -1, "lam2": 0, "free": ()}, {"lam": 2, "lam2": 0, "free": (9,)},
+                       {"lam": 2}, {}):
+            self.assertFalse(Model(p, "lasso", params, s).verify(), params)
+        ols = p.ols()
+        for family, params, result in (
+                ("ols", {}, L.Inconsistent((F(1),) * len(p))),
+                ("ols", {}, s),
+                ("ridge", {"lam": -1, "penalise": (True,) * len(p)}, ols.result),
+                ("ridge", {"lam": 1}, ols.result),
+                ("ridge", {"lam": 1, "penalise": (True,) * len(p)}, ols.result),
+                ("best-subset", {"size": 1}, ols.result),
+                ("lattice", {"step": 1, "bound": 1, "exhaustive": False}, ols.result),
+                (None, {}, ols.result)):
+            v = Model(p, family, params, result).check()
+            self.assertFalse(v, family)
+            self.assertTrue(v.failures)
+        self.assertFalse(Model(None, "ols", {}, ols.result).verify())
 
 
 if __name__ == "__main__":

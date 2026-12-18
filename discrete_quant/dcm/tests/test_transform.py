@@ -82,7 +82,7 @@ class Centring(unittest.TestCase):
         means = [g.mean(i) for i in range(4)]
         c = g.centre()
         self.assertEqual(c, Gram.of([[x - m for x, m in zip(r, means)] for r in rows]))
-        self.assertEqual(c.sums, [0, 0, 0, 0])
+        self.assertEqual(c.sums, (0, 0, 0, 0))
         self.assertEqual(c.covariance_matrix(), g.covariance_matrix())
         self.assertEqual([[c.cross[i][j] / c.n for j in range(4)] for i in range(4)], g.covariance_matrix())
         self.assertEqual(c.centre(), c)

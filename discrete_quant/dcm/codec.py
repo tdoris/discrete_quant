@@ -81,7 +81,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from . import certify
-from .certify import LinearSystem, PsdEvidence, SymmetricMatrix
+from .certify import LinearSystem, SymmetricMatrix
 from .core import DcmError, ResourceLimit, is_int
 from .learn.quadratic import QuadraticProblem
 from .operators import linalg
@@ -251,7 +251,7 @@ def _dec_problem(body, verify):
         _parse_int(body["n"], "n"), tuple(_unlabel(t) for t in body["terms"]),
         None if body["response"] is None else _unlabel(body["response"]),
         None if body["y_sum"] is None else _parse(body["y_sum"], "y_sum"),
-        _schema_in(body["schema"]), body["intercept"], PsdEvidence.NONE)
+        _schema_in(body["schema"]), body["intercept"])
     if verify:
         prob = prob.establish_psd()
         if isinstance(prob, ResourceLimit):          # no budget is passed, so this cannot happen

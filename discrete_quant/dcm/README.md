@@ -172,16 +172,60 @@ cert   = prob.certify_ridge("0.1", float_candidate)                # result: Cer
 ols.coefficients        # {"(intercept)": ..., "spy": ..., "qqq": ...}
 ols.in_units()          # the same for unscaled values, from the schema
 ols.rss, ols.r_squared, ols.unique
-lasso.verify()          # the optimality conditions, checked again
+lasso.verify()          # True: nothing checked was wrong
+lasso.check()           # Verification: what exactly was established
+best2.check(exhaustive=True).has("global-optimum")    # enumerate again to prove it
 ```
 
 - Each method returns a `Model`: the problem, the family, its parameters and
   `result`, which is the solver's own result object, unchanged.
-- `Model.verify()` checks the result against the problem independently of the
-  search. For best subset and lattice fits it confirms the stated point and rss,
-  not that no better point exists.
 - With an intercept its coefficient comes first. It is penalised like the others
-  unless `penalise_intercept=False`.
+  unless `penalise_intercept=False`, which exempts it from every penalty of the
+  family: the ridge penalty, and both the L1 and the L2 penalty of the elastic
+  net.
+- Observations are read once, so `xs` and `ys` may be generators.
+
+**Only a squared-error problem is fitted.** Not every `(G, h, q, n)` comes from
+data. For `G = [[-1]]` the "solution" of `G b = h` is a maximum, not a fit. Every
+model method first establishes that the numbers could be the statistics of a
+least-squares problem, and raises `DomainError` otherwise:
+
+| | Condition |
+|---|---|
+| V1 | `[[G, h], [hᵗ, q]]` is positive semidefinite |
+| V2 | its rank is at most `n` |
+| V3 | with `n = 0` everything is zero |
+| V4 | with an intercept, `G[0][0] = n` and `h[0]` is the recorded sum of the response |
+| V5 | without an intercept, `y_sum² ≤ n q` when the sum is recorded |
+
+- These conditions are necessary. Over the reals V1 to V4 are also sufficient;
+  for rational data they are not (one observation with `x² = 2`), and no such
+  claim is made.
+- What the model families rely on is V1. It makes the objective convex, so a
+  stationary point is a global minimum.
+- A problem compiled here from observations or from a `Gram` with evidence is
+  not decided again. One built from bare matrices is decided once, before its
+  first fit; the `Model` carries the validated problem.
+
+**A check says what it established.** `Model.check()` examines a result again,
+independently of the search and without relying on evidence, and returns a
+`Verification`: the properties `established`, those the result asserts that
+were left `unestablished` (with the reason), the `failures`, and the
+`hypotheses` the conclusions rest on. `Model.verify()` is `bool(check())`.
+
+| Family | Established by `check()` | Only with `exhaustive=True` |
+|---|---|---|
+| `ols`, `ridge` | feasible, objective, stationary, global optimum; unique for a `Unique` certificate | |
+| `lasso`, `elastic-net` | feasible, objective, stationary, global optimum (uniqueness is not claimed) | |
+| `ridge-candidate` | the error bound; global optimum and unique when the residual is zero | |
+| `best-subset` | support of the right size with the intercept, least squares on it, stated rss, listed ties genuine | global optimum, ties complete |
+| `lattice` | integer multiples within the bound, stated rss, listed ties genuine, no single-coefficient move better | global optimum, ties complete |
+
+- A malformed result or parameter is a failure, never an exception and never a
+  pass: an empty support offered for a best subset of size 1, a fractional
+  lattice multiple, an `exact` flag that disagrees with the residual.
+- A truthy `Verification` proves only what `established` lists. For a best
+  subset that is not optimality unless the enumeration is repeated.
 - `linear.ols(xs, ys)` compiles and delegates here. The functions that take
   `G` and `h` directly are unchanged.
 
@@ -372,15 +416,26 @@ on what grounds that holds:
 
 - An object made from two has the weaker of their evidence.
 - `CONSTRUCTED` is provenance, not proof. It holds if the constructing code is
-  correct and nothing wrote to the object's fields from outside, which is not
-  tracked. `VERIFIED` is a computation on the numbers.
-- Evidence saves repeated work where it is sound to: `QuadraticProblem.certify_ridge`
-  skips the definiteness decision when the problem has evidence, every coordinate
-  is penalised and the bound is the default. A problem built from bare matrices
-  has none, so the decision is made.
+  correct. `VERIFIED` is a computation on the numbers.
+- **Evidence cannot be supplied, and cannot go stale.**
+  - On a `Gram`, `n`, `sums`, `cross`, `schema` and `evidence` are read-only,
+    and `sums` and `cross` are tuples. The numbers change only through `add`,
+    the arithmetic and the conversions, each of which sets the evidence that is
+    true of its result. Numbers from anywhere else enter through
+    `Gram.untrusted` with `NONE`.
+  - On a `QuadraticProblem`, `evidence` is not a constructor argument.
+    `dataclasses.replace`, a pickle and a copy all give a problem with `NONE`.
+    The values are immutable.
+  - Python cannot stop code that writes to private attributes. That is outside
+    the contract, and the independent checks below still catch it.
+- Evidence saves repeated work where it is sound to. For a `QuadraticProblem` it
+  covers the conditions V1 to V5 of "Compile once, fit many", so a problem that
+  has it is fitted without a further decision, and `certify_ridge` gives the
+  default bound without deciding definiteness again. A problem built from bare
+  matrices has none, so the decision is made first. `discrete/BACKENDS.md`
+  measures the difference.
 - Independent checks ignore evidence. `Gram.check()` always computes, and
-  `Model.verify()` decides everything from the numbers, so a false claim of
-  provenance is caught there.
+  `Model.check()` decides everything from the numbers.
 - A check that stops at a `Budget` returns `ResourceLimit`. That establishes
   nothing, and the object keeps the evidence it had.
 - Evidence does not cross a boundary the process does not control: pickles load
@@ -448,6 +503,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_codec.py` | Canonical bytes: exact round trips, one encoding per object, malformed and non-canonical input, claims verified on load, versions |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
+| `test_second_review.py` | The second review, by issue: single-pass inputs, the elastic-net intercept, squared-error validity, forged evidence, forged results and what a check establishes |
 
 ## Review record
 

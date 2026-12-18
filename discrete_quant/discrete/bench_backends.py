@@ -36,6 +36,7 @@ import time
 import tracemalloc
 from fractions import Fraction
 
+from ..dcm.learn.quadratic import QuadraticProblem
 from ..dcm.operators import linalg
 from ..dcm.stats.sufficient import Gram
 from . import backends as B
@@ -226,6 +227,36 @@ def run_solve(cases, repeats):
     return out
 
 
+def run_evidence(cases, repeats):
+    """What the evidence on a problem saves. One float candidate is given a
+    ridge error bound three ways: on a problem whose validity is already
+    established (nothing is decided), on the same numbers as bare matrices
+    (validity is decided first), and then ``Model.check`` verifies the
+    result, relying on no evidence. The bounds must be equal and the check
+    must pass. Needs numpy for the candidate."""
+    out = []
+    for n, p, lam in cases if B.np is not None else []:
+        held = B.problem_from_rows(design_rows(n, p, 0, 0))
+        bare = QuadraticProblem(held.g, held.h, held.q, held.n, held.terms)
+        lam_q = Fraction(lam)
+        candidate = B.solve_float64(held, lam_q)
+        case = {"n": n, "p": p, "collinearity": 0, "denominator_bits": 0, "lam": str(lam_q)}
+        fast, fast_ms, _ = timed(lambda: held.certify_ridge(lam_q, candidate), repeats)
+        slow, slow_ms, _ = timed(lambda: bare.certify_ridge(lam_q, candidate), repeats)
+        verdict, check_ms, _ = timed(fast.check, repeats)
+        require(held.evidence.established and not bare.evidence.established, f"evidence at {case}")
+        require(fast.result == slow.result, f"the two routes give different bounds at {case}")
+        require(fast.parameters["psd"] == "constructed" and slow.parameters["psd"] == "verified",
+                f"the routes were not the ones measured at {case}")
+        require(verdict.has("error-bound"), f"the bound failed its check at {case}")
+        for path, samples in (("evidence held", fast_ms), ("validity decided first", slow_ms),
+                              ("independent check of the result", check_ms)):
+            out.append({"task": "evidence", **case, "path": path, "exactness": "certified-path",
+                        "samples_ms": samples, "fastest_ms": min(samples),
+                        "median_ms": statistics.median(samples), "slowest_ms": max(samples)})
+    return out
+
+
 FULL = {
     "accumulate": [(n, k, 16) for n in (1_000, 10_000, 100_000) for k in (2, 5, 10)]
     + [(10_000, 5, bits) for bits in (32, 62, 256)] + [(4, 2, 63)],
@@ -234,17 +265,19 @@ FULL = {
     + [(200, 10, m, 0, "1/10") for m in (10 ** 3, 10 ** 6, 10 ** 9)]
     + [(200, 10, m, 0, "0") for m in (10 ** 3, 10 ** 6)]
     + [(20, 4, 0, d, "1/10") for d in (8, 32, 64)],
+    "evidence": [(200, p, "1/10") for p in (5, 10, 20, 40)],
 }
 QUICK = {
     "accumulate": [(1_000, 3, 16), (500, 2, 256), (4, 2, 63)],
     "merge": [(20, 3, 16)],
     "solve": [(60, 4, 0, 0, "1/10"), (60, 4, 10 ** 6, 0, "1/10"), (60, 4, 0, 16, "0")],
+    "evidence": [(60, 4, "1/10")],
 }
 
 
 def run(plan, repeats):
     return (run_accumulate(plan["accumulate"], repeats) + run_merge(plan["merge"], repeats)
-            + run_solve(plan["solve"], repeats))
+            + run_solve(plan["solve"], repeats) + run_evidence(plan["evidence"], repeats))
 
 
 # ---- reporting --------------------------------------------------------------
@@ -278,7 +311,7 @@ def _case(r):
 
 
 def tables(records):
-    """(title, header, rows) for the three groups."""
+    """(title, header, rows) for the three groups and the evidence paths."""
     exact = [r for r in records if r["exactness"] == "exact" and "skipped" not in r]
     certified = [r for r in records if r["exactness"] == "certified" and "skipped" not in r]
     approximate = [r for r in records if r["exactness"] == "approximate"]
@@ -297,7 +330,9 @@ def tables(records):
             [[r["task"], _case(r), r["backend"], _time(r) if "skipped" not in r else r["skipped"],
               f"{r['true_error']:.1e}" if "true_error" in r else "",
               f"{r['relative_error']:.1e}" if r.get("relative_error") is not None else ""]
-             for r in approximate])]
+             for r in approximate]),
+           ("Ridge error bound: what evidence saves", ["Case", "Path", "Median ms (range)"],
+            [[_case(r), r["path"], _time(r)] for r in records if r["task"] == "evidence"])]
     return out
 
 

@@ -167,7 +167,8 @@ class SolveEquivalence(unittest.TestCase):
 
 class Harness(unittest.TestCase):
     PLAN = {"accumulate": [(60, 2, 16), (4, 2, 63), (20, 2, 200)], "merge": [(4, 2, 16)],
-            "solve": [(30, 3, 0, 0, "1/10"), (30, 3, 1000, 0, "0"), (10, 2, 0, 6, "1/10")]}
+            "solve": [(30, 3, 0, 0, "1/10"), (30, 3, 1000, 0, "0"), (10, 2, 0, 6, "1/10")],
+            "evidence": [(30, 3, "1/10")]}
 
     def test_data_is_reproducible(self):
         self.assertEqual(bench.integer_rows(20, 3, 40), bench.integer_rows(20, 3, 40))
@@ -178,9 +179,14 @@ class Harness(unittest.TestCase):
 
     def test_records_carry_distributions_checks_and_kinds(self):
         records = bench.run(self.PLAN, repeats=2)
-        self.assertEqual({r["task"] for r in records}, {"accumulate", "merge", "solve"})
+        self.assertEqual({r["task"] for r in records},
+                         {"accumulate", "merge", "solve"} | ({"evidence"} if NUMPY else set()))
+        paths = [r for r in records if r["task"] == "evidence"]
+        self.assertEqual([r["path"] for r in paths],
+                         ["evidence held", "validity decided first",
+                          "independent check of the result"] if NUMPY else [])
         for r in records:
-            if "skipped" in r:
+            if "skipped" in r or r["task"] == "evidence":
                 continue
             self.assertEqual(len(r["samples_ms"]), 2)
             self.assertLessEqual(r["fastest_ms"], r["median_ms"])
@@ -202,7 +208,8 @@ class Harness(unittest.TestCase):
             self.assertEqual(notes[200], "overflow detected; fell back")
         # the groups are reported separately
         titles = [t for t, _, _ in bench.tables(records)]
-        self.assertEqual(titles, ["Exact results", "Certified results", "Approximate results"])
+        self.assertEqual(titles, ["Exact results", "Certified results", "Approximate results",
+                                  "Ridge error bound: what evidence saves"])
         groups = dict((t, rows) for t, _, rows in bench.tables(records))
         self.assertTrue(all(row[2] not in ("float64", "float64-certified") for row in groups["Exact results"]))
         out = io.StringIO()
@@ -225,7 +232,8 @@ class Harness(unittest.TestCase):
 
     def test_command_line_writes_json_with_the_environment(self):
         saved = bench.QUICK
-        bench.QUICK = {"accumulate": [(10, 2, 8)], "merge": [(2, 2, 8)], "solve": [(10, 2, 0, 0, "1/10")]}
+        bench.QUICK = {"accumulate": [(10, 2, 8)], "merge": [(2, 2, 8)], "solve": [(10, 2, 0, 0, "1/10")],
+                       "evidence": [(10, 2, "1/10")]}
         folder = tempfile.mkdtemp()
         try:
             import contextlib
