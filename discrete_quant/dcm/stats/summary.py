@@ -19,7 +19,11 @@ The contract (``Summary``)
     identity()    the state of the empty dataset
     lift(x)       the state of the dataset holding only x
     combine(a, b) the state of the two datasets together
-    remove(s, x)  optional: the state without one occurrence of x
+    remove(s, x)  optional, unordered summaries: the state without one
+                  occurrence of x
+    remove_first(s, x), remove_last(s, x)
+                  optional, ordered summaries: the state without its first
+                  or its last observation, which must be x
     queries       name -> Query(answer, direct): ``answer(state, *args)``
                   reads the state; ``direct(data, *args)`` is the same
                   question asked of the raw data, used as the oracle
@@ -40,6 +44,8 @@ For an unordered summary a dataset is a multiset, and the laws are:
     L4  homomorphism    T(A + B) = combine(T(A), T(B))   (+ is multiset union)
     L5  preservation    answer(T(D)) = direct(D) for every declared query
     L6  removal         remove(T(A + {x}), x) = T(A)     (if remove is given)
+                        ordered: remove_first(T([x] + A), x) = T(A) and
+                        remove_last(T(A + [x]), x) = T(A), where given
 
 L1, L2 and L4 say T is a monoid homomorphism from datasets to states; with
 L3 the result does not depend on how the data was partitioned or in what
@@ -48,7 +54,10 @@ order the parts arrived. L5 is the reason for having the summary.
 For an *ordered* summary a dataset is a sequence, + is concatenation, and
 L3 is not required: ``combine(a, b)`` means "a, then b". Such a state
 usually has to carry its boundary (first and last observation) so that
-the junction between two blocks can be accounted for.
+the junction between two blocks can be accounted for. Removal from the
+middle of a sequence is not an operation of the contract: only an end can
+be taken off, and an ordered summary says which with ``remove_first`` and
+``remove_last``.
 
 An APPROXIMATE summary is one for which some law holds only up to an
 error. It must say so; ``check_laws`` reports the violations it finds
@@ -61,7 +70,19 @@ in the dataset; a state cannot in general tell whether it was. The
 instances below say what each one can detect.
 
 ``check_laws`` tests these laws on given datasets. A pass is evidence on
-those datasets, not a proof.
+those datasets, not a proof: it is a finite test, and nothing here proves a
+law for all data. (The laws of the Gram instance that are theorems are in
+``formal/``.) What it could not test on the datasets given, it lists in
+the ``untested`` attribute of its result rather than counting as passed.
+
+Refusals. ``answer`` and ``direct`` must agree on whether a question can
+be answered at all. If one returns a value and the other raises a
+``DcmError``, that is a violation of L5 in either direction: an ``answer``
+that invents a value where the data has none is as wrong as one that
+refuses a good question. When both refuse, the classes of the two errors
+are not compared: the state and the data notice a bad request by
+different means, and only the fact of refusal is part of the contract. An
+exception that is not a ``DcmError`` is a defect and is not caught.
 
 Dataset equivalence
 -------------------
@@ -88,6 +109,7 @@ Instances
     power_sums(degree)   exact, unordered, removal undetected
     extremes()           exact, unordered, no removal possible
     transitions()        exact, ordered: combine is concatenation
+    runs()               exact, ordered, removal at either end, detected
     float_moments()      approximate: float sums, laws hold up to rounding
 """
 
@@ -136,14 +158,21 @@ class Summary:
     complexity: str = ""
     notes: str = ""
     equal: object = field(default=None, compare=False)
+    remove_first: object = None
+    remove_last: object = None
 
     def __post_init__(self):
         if self.exactness not in (EXACT, APPROXIMATE):
             raise DomainError("exactness is 'exact' or 'approximate'")
+        if self.ordered and self.remove is not None:
+            raise DomainError("an ordered summary removes at an end: declare remove_first or "
+                              "remove_last, not remove")
+        if not self.ordered and (self.remove_first is not None or self.remove_last is not None):
+            raise DomainError("remove_first and remove_last belong to ordered summaries")
 
     @property
     def removable(self):
-        return self.remove is not None
+        return any(f is not None for f in (self.remove, self.remove_first, self.remove_last))
 
     def compile(self, data):
         """The state of a dataset: a left fold of ``lift`` with ``combine``."""
@@ -158,10 +187,20 @@ class Summary:
             out = self.combine(out, s)
         return out
 
-    def without(self, state, x):
-        if self.remove is None:
-            raise NotRemovable(f"{self.name} does not support removal")
-        return self.remove(state, x)
+    def without(self, state, x, end=None):
+        """The state without one occurrence of ``x``. For an ordered
+        summary ``end`` is "first" or "last"."""
+        if self.ordered:
+            if end not in ("first", "last"):
+                raise DomainError("an ordered summary removes at an end: 'first' or 'last'")
+            remove = self.remove_first if end == "first" else self.remove_last
+        else:
+            if end is not None:
+                raise DomainError("an unordered summary has no ends")
+            remove = self.remove
+        if remove is None:
+            raise NotRemovable(f"{self.name} does not support this removal")
+        return remove(state, x)
 
     def query(self, state, name, *args):
         if name not in self.queries:
@@ -189,19 +228,51 @@ class Violation:
     detail: str
 
 
+class LawReport(list):
+    """The violations ``check_laws`` found, as a list (empty when there
+    were none), with ``untested``: what the given datasets and arguments
+    did not exercise. An empty report with a non-empty ``untested`` is not
+    a pass for those laws."""
+
+    def __init__(self, violations=(), untested=()):
+        super().__init__(violations)
+        self.untested = tuple(untested)
+
+
+def _outcome(fn, *args):
+    """(True, value) or (False, the DcmError raised)."""
+    try:
+        return True, fn(*args)
+    except DcmError as exc:
+        return False, exc
+
+
 def check_laws(summary, datasets, query_args=None, max_permutations=6):
     """Test the laws on the given datasets (lists of observations). Returns
-    the violations found; an empty list means none on these datasets.
+    a ``LawReport``: the list of violations found, empty when there were
+    none on these datasets, with what was not tested in ``.untested``.
+    This is a finite test, not a proof.
 
     ``query_args`` maps a query name to a list of argument tuples; queries
     without an entry are asked with no arguments, and skipped if they need
-    some (L5 is then untested for them)."""
-    s, out = summary, []
+    some (L5 is then untested for them, and listed as such).
+
+    A refusal (``DcmError``) by ``answer`` and not ``direct``, or the
+    reverse, violates L5; see "Refusals" in the module documentation."""
+    s, out, untested = summary, [], []
     query_args = query_args or {}
 
     def bad(law, detail):
         out.append(Violation(law, detail))
 
+    datasets = [list(d) for d in datasets]
+    if not any(len(d) >= 3 for d in datasets):
+        untested.append("L2 associativity: no dataset has three observations")
+    if s.removable and not any(datasets):
+        untested.append("L6 removal: every dataset is empty")
+    for name, q in s.queries.items():
+        if name not in query_args and _needs_arguments(q.direct):
+            untested.append(f"L5 preservation of {name!r}: it needs arguments and none were given")
     states = [s.compile(d) for d in datasets]
     e = s.identity()
     for d, t in zip(datasets, states):
@@ -225,30 +296,34 @@ def check_laws(summary, datasets, query_args=None, max_permutations=6):
             if name not in query_args and _needs_arguments(q.direct):
                 continue
             for args in query_args.get(name, [()]):
-                try:
-                    got, want = q.answer(t, *args), q.direct(list(d), *args)
-                except DcmError as exc:
-                    try:                          # the oracle must refuse the same input
-                        q.direct(list(d), *args)
-                    except DcmError:
-                        continue
-                    bad("L5 preservation", f"{name}{args} raised {exc!r} on {_short(d)}")
-                    continue
-                if got != want:
+                # evaluated separately: a refusal by one side only is a violation either way
+                answered, got = _outcome(q.answer, t, *args)
+                defined, want = _outcome(q.direct, list(d), *args)
+                if answered and not defined:
+                    bad("L5 preservation", f"{name}{args} on {_short(d)}: the state answered "
+                                           f"{got!r} where the data has no answer ({want!r})")
+                elif defined and not answered:
+                    bad("L5 preservation", f"{name}{args} on {_short(d)}: the state refused "
+                                           f"({got!r}) where the data gives {want!r}")
+                elif answered and got != want:
                     bad("L5 preservation", f"{name}{args} on {_short(d)}: {got!r} != {want!r}")
-        if s.removable and d:
-            for idx in {0, len(d) - 1, len(d) // 2}:
-                rest = d[:idx] + d[idx + 1:]
-                if s.ordered and idx not in (0, len(d) - 1):
-                    continue
-                try:
-                    got = s.remove(t, d[idx])
-                except DcmError as exc:
-                    bad("L6 removal", f"removing {d[idx]!r} from {_short(d)} raised {exc!r}")
-                    continue
-                if not s.ordered and not s.same(got, s.compile(rest)):
-                    bad("L6 removal", f"removing {d[idx]!r} from {_short(d)}")
-    return out
+        if not d:
+            continue
+        if s.ordered:
+            removals = [("first", s.remove_first, 0, d[1:]), ("last", s.remove_last, len(d) - 1, d[:-1])]
+        else:
+            removals = [("", s.remove, idx, d[:idx] + d[idx + 1:])
+                        for idx in sorted({0, len(d) - 1, len(d) // 2})]
+        for end, remove, idx, rest in removals:
+            if remove is None:
+                continue
+            what = f"removing the {end} observation {d[idx]!r}" if end else f"removing {d[idx]!r}"
+            removed, got = _outcome(remove, t, d[idx])
+            if not removed:
+                bad("L6 removal", f"{what} from {_short(d)} raised {got!r}")
+            elif not s.same(got, s.compile(rest)):
+                bad("L6 removal", f"{what} from {_short(d)} does not give the state of the rest")
+    return LawReport(out, untested)
 
 
 def _needs_arguments(direct):
@@ -693,6 +768,111 @@ def transitions():
               "observations are unsupported")
 
 
+# ---- ordered, with removal at the ends: runs ----------------------------------
+
+
+def runs():
+    """The run-length encoding of a sequence: its maximal runs of equal
+    values, as (value, length) pairs in order. An *ordered* summary that
+    keeps the whole sequence, so every query about order is supported; it
+    is compact only when values repeat (a quote that seldom changes, a
+    regime label, a sign).
+
+    ``combine`` is concatenation: the last run of the left block and the
+    first of the right are joined when they hold the same value.
+
+    Removal is offered at both ends and is exact and detected: the first
+    (or last) observation is taken off only if it is the value given.
+    Unlike ``transitions``, the state holds what the next boundary will
+    be."""
+
+    def lift(x):
+        return ((x, 1),)
+
+    def combine(a, b):
+        if not a or not b:
+            return a or b
+        if a[-1][0] == b[0][0]:
+            return a[:-1] + ((a[-1][0], a[-1][1] + b[0][1]),) + b[1:]
+        return a + b
+
+    def take(position):
+        def remove(state, x):
+            if not state:
+                raise NotRemovable("the dataset is empty")
+            value, length = state[position]
+            if value != x:
+                which = "first" if position == 0 else "last"
+                raise NotRemovable(f"the {which} observation is {value!r}, not {x!r}")
+            shorter = ((value, length - 1),) if length > 1 else ()
+            return shorter + state[1:] if position == 0 else state[:-1] + shorter
+        return remove
+
+    def end(position):
+        def f(state):
+            _need(len(state))
+            return state[position][0]
+        return f
+
+    def direct_end(i):
+        def f(data):
+            _need(len(data))
+            return data[i]
+        return f
+
+    def longest(state):
+        _need(len(state))
+        return max(length for _, length in state)
+
+    def direct_longest(data):
+        _need(len(data))
+        best = current = 1
+        for a, b in zip(data, data[1:]):
+            current = current + 1 if a == b else 1
+            best = max(best, current)
+        return best
+
+    def transition(state, a, b):
+        same = sum(length - 1 for value, length in state if value == a) if a == b else 0
+        return same + sum(1 for (u, _), (v, _) in zip(state, state[1:]) if (u, v) == (a, b))
+
+    return Summary(
+        name="runs", observation="one value; the data is a sequence",
+        identity=lambda: (), lift=lift, combine=combine, ordered=True,
+        remove_first=take(0), remove_last=take(-1),
+        queries={
+            "count": Query(lambda s: sum(length for _, length in s), len),
+            "runs": Query(len, lambda d: sum(1 for a, b in zip(d, d[1:]) if a != b) + 1 if d else 0),
+            "longest_run": Query(longest, direct_longest),
+            "first": Query(end(0), direct_end(0)),
+            "last": Query(end(-1), direct_end(-1)),
+            "count_of": Query(lambda s, v: sum(length for value, length in s if value == v),
+                              lambda d, v: d.count(v)),
+            "transition": Query(transition, lambda d, a, b: Counter(zip(d, d[1:]))[(a, b)]),
+            "at": Query(lambda s, i: _at(s, i), lambda d, i: _item(d, i), "the i-th observation"),
+        },
+        complexity="state: one (value, length) pair per run; lift O(1), combine O(1) plus the "
+                   "copy, removal at an end O(1) plus the copy",
+        notes="ordered and lossless: the sequence can be rebuilt; no smaller than the data when "
+              "no value repeats")
+
+
+def _item(data, i):
+    if not is_int(i) or not 0 <= i < len(data):
+        raise DomainError("no observation at that position")
+    return data[i]
+
+
+def _at(state, i):
+    if not is_int(i) or i < 0:
+        raise DomainError("no observation at that position")
+    for value, length in state:
+        if i < length:
+            return value
+        i -= length
+    raise DomainError("no observation at that position")
+
+
 class _Transitions:
     __slots__ = ("n", "first", "last", "counts")
 
@@ -750,8 +930,8 @@ def float_moments():
 
 
 INSTANCES = {"gram": gram, "histogram": histogram, "power_sums": power_sums, "extremes": extremes,
-             "transitions": transitions, "float_moments": float_moments}
+             "transitions": transitions, "runs": runs, "float_moments": float_moments}
 
-__all__ = ["APPROXIMATE", "EXACT", "INSTANCES", "NotRemovable", "Query", "Summary", "UnsupportedQuery",
-           "Violation", "check_laws", "extremes", "float_moments", "gram", "histogram", "power_sums",
-           "refines", "separates", "transitions"]
+__all__ = ["APPROXIMATE", "EXACT", "INSTANCES", "LawReport", "NotRemovable", "Query", "Summary",
+           "UnsupportedQuery", "Violation", "check_laws", "extremes", "float_moments", "gram",
+           "histogram", "power_sums", "refines", "runs", "separates", "transitions"]

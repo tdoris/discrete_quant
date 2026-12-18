@@ -1,5 +1,6 @@
 """Regression tests for the second review (issues 17 to 25), by issue."""
 
+import dataclasses
 import pickle
 import random
 import unittest
@@ -15,6 +16,7 @@ from discrete_quant.dcm.learn.linear import CertifiedCandidate
 from discrete_quant.dcm.learn.quadratic import Model, QuadraticProblem, SubsetFit, unrealisable
 from discrete_quant.dcm.learn.quantised import LatticeFit
 from discrete_quant.dcm.operators import linalg as L
+from discrete_quant.dcm.stats import summary as S
 from discrete_quant.dcm.stats.schema import Field, Schema, SchemaError
 from discrete_quant.dcm.stats.sufficient import INTERCEPT, Gram
 
@@ -727,6 +729,158 @@ class CodecSymmetry(unittest.TestCase):
         with self.assertRaises(codec.CodecError):
             codec.loads(data)                                    # verified on the way in
         self.assertEqual(codec.loads(data, verify=False), indefinite)
+
+
+class LawChecker(unittest.TestCase):
+    """Issue 24: the checker detects one-sided refusals and wrong ordered removal."""
+
+    @staticmethod
+    def counting(answer, direct):
+        return S.Summary("count", "x", lambda: 0, lambda x: 1, lambda a, b: a + b,
+                         {"mean_count": S.Query(answer, direct)})
+
+    @staticmethod
+    def refuse(*_):
+        raise DomainError("no answer")
+
+    def test_a_refusal_on_one_side_only_is_a_violation_in_either_direction(self):
+        def direct(data):                                        # the data has no answer when empty
+            if not data:
+                raise DomainError("empty")
+            return len(data)
+
+        def honest(state):
+            if state == 0:
+                raise DomainError("empty")
+            return state
+
+        self.assertEqual(S.check_laws(self.counting(honest, direct), [[], [1, 2]]), [])
+        # the state invents a value where the oracle refuses: this used to pass
+        invents = S.check_laws(self.counting(lambda s: s, direct), [[], [1, 2]])
+        self.assertEqual([v.law for v in invents], ["L5 preservation"])
+        self.assertIn("answered 0 where the data has no answer", invents[0].detail)
+        # the state refuses a question the data answers
+        refuses = S.check_laws(self.counting(self.refuse, direct), [[1, 2]])
+        self.assertEqual([v.law for v in refuses], ["L5 preservation"])
+        self.assertIn("refused", refuses[0].detail)
+        # both refuse: agreement, whatever the classes of the two errors
+        def other_error(state):
+            raise S.UnsupportedQuery("not here")
+        self.assertEqual(S.check_laws(self.counting(other_error, self.refuse), [[], [1]]), [])
+        # an exception that is not a DcmError is a defect, and is not swallowed
+        with self.assertRaises(ZeroDivisionError):
+            S.check_laws(self.counting(lambda s: 1 // 0, direct), [[1]])
+        with self.assertRaises(ZeroDivisionError):
+            S.check_laws(self.counting(honest, lambda d: 1 // 0), [[1]])
+
+    def test_the_shipped_instances_refuse_together(self):
+        h = S.histogram()
+        report = S.check_laws(h, [[], [1, 2, 2]], {"quantile": [(F(1, 2),), (2,), (0,)],
+                                                   "moment": [(2,)], "count_of": [(1,)], "cdf": [(1,)]})
+        self.assertEqual(report, [])
+        self.assertEqual(report.untested, ())
+        # an instance broken on purpose: a median that answers for no data
+        median = h.queries["median"]
+        broken = dataclasses.replace(h, queries={
+            "median": S.Query(lambda s: median.answer(s) if s.n else 0, median.direct)})
+        self.assertEqual([v.law for v in S.check_laws(broken, [[], [3, 1, 2]])], ["L5 preservation"])
+
+    def test_untested_laws_are_reported_not_passed(self):
+        report = S.check_laws(S.histogram(), [[1, 2]])
+        self.assertEqual(report, [])
+        self.assertIsInstance(report, S.LawReport)
+        text = " | ".join(report.untested)
+        for name in ("count_of", "cdf", "quantile", "moment"):
+            self.assertIn(repr(name), text)
+        self.assertIn("L2 associativity", text)
+        self.assertIn("L6 removal", " | ".join(S.check_laws(S.histogram(), [[]]).untested))
+        self.assertEqual(S.check_laws(S.extremes(), [[1, 2, 3]]).untested, ())
+
+    def sequence(self, **changes):
+        """The sequence itself as an ordered summary, with removal at the ends."""
+        def first(state, x):
+            if not state or state[0] != x:
+                raise S.NotRemovable("not the first")
+            return state[1:]
+
+        def last(state, x):
+            if not state or state[-1] != x:
+                raise S.NotRemovable("not the last")
+            return state[:-1]
+
+        fields = dict(name="sequence", observation="x", identity=lambda: (), lift=lambda x: (x,),
+                      combine=lambda a, b: a + b, queries={"count": S.Query(len, len)},
+                      ordered=True, remove_first=first, remove_last=last)
+        fields.update(changes)
+        return S.Summary(**fields)
+
+    def test_ordered_removal_is_checked_against_the_rest_of_the_sequence(self):
+        data = [[1, 2, 3, 4], [5], [7, 7, 8]]
+        self.assertEqual(S.check_laws(self.sequence(), data), [])
+        broken = {
+            "first removes the last": dict(remove_first=lambda s, x: s[:-1]),
+            "first removes nothing": dict(remove_first=lambda s, x: s),
+            "last removes the first": dict(remove_last=lambda s, x: s[1:]),
+            "last removes two": dict(remove_last=lambda s, x: s[:-2]),
+            "first refuses": dict(remove_first=self.refuse),
+        }
+        for name, change in broken.items():
+            found = S.check_laws(self.sequence(**change), data)
+            self.assertTrue(found, name)
+            self.assertEqual({v.law for v in found}, {"L6 removal"}, name)
+            which = "first" if "remove_first" in change else "last"
+            self.assertTrue(all(f"the {which} observation" in v.detail for v in found), name)
+        # only one end declared: the other is not exercised and nothing is reported for it
+        one_end = self.sequence(remove_last=None)
+        self.assertEqual(S.check_laws(one_end, data), [])
+        self.assertTrue(one_end.removable)
+        with self.assertRaises(S.NotRemovable):
+            one_end.without((1, 2), 2, "last")
+        self.assertEqual(one_end.without((1, 2), 1, "first"), (2,))
+
+    def test_removal_declarations_match_the_kind_of_summary(self):
+        with self.assertRaises(DomainError):                     # which end would it be?
+            self.sequence(remove=lambda s, x: s)
+        with self.assertRaises(DomainError):
+            S.Summary("sum", "x", lambda: 0, lambda x: x, lambda a, b: a + b, {},
+                      remove_first=lambda s, x: s)
+        seq, h = self.sequence(), S.histogram()
+        for end in (None, "middle"):
+            with self.assertRaises(DomainError):
+                seq.without((1, 2), 1, end)
+        with self.assertRaises(DomainError):
+            h.without(h.compile([1]), 1, "first")
+        self.assertFalse(S.transitions().removable)
+        with self.assertRaises(S.NotRemovable):
+            S.transitions().without(S.transitions().compile("ab"), "a", "first")
+
+    def test_runs_is_an_ordered_summary_with_removal_at_both_ends(self):
+        r = S.runs()
+        sequences = [[], ["u"], list("uuddudu"), list("aaabbbbcaa"), [0, 0, 1, 1, 1, 0], [2, 2, 2]]
+        args = {"count_of": [("u",), ("a",), (1,)], "transition": [("u", "d"), ("a", "a"), (1, 1), (2, 2)],
+                "at": [(0,), (3,), (9,), (-1,), (100,)]}
+        report = S.check_laws(r, sequences, args)
+        self.assertEqual(report, [])
+        self.assertEqual(report.untested, ())
+        self.assertTrue(r.ordered and r.removable)
+        self.assertEqual(r.compile("aaabbbbcaa"), (("a", 3), ("b", 4), ("c", 1), ("a", 2)))
+        self.assertEqual(r.query(r.compile("aaabbbbcaa"), "longest_run"), 4)
+        self.assertNotEqual(r.compile("ab"), r.compile("ba"))    # order is part of the data
+        # a rolling window over a sequence, by removal at the front
+        data = list("aabbbabbaaab")
+        state = r.compile(data[:4])
+        for t in range(4, len(data)):
+            state = r.without(r.combine(state, r.lift(data[t])), data[t - 4], "first")
+            self.assertEqual(state, r.compile(data[t - 3:t + 1]))
+        for state, x, end in ((r.compile("ab"), "b", "first"), (r.compile("ab"), "a", "last"),
+                              (r.identity(), "a", "first"), (r.identity(), "a", "last")):
+            with self.assertRaises(S.NotRemovable):
+                r.without(state, x, end)
+        # it remembers more than transitions does
+        t = S.transitions()
+        self.assertTrue(t.equivalent("abaca", "acaba"))
+        self.assertFalse(r.equivalent("abaca", "acaba"))
+        self.assertEqual(S.refines(r, t, ["abaca", "acaba", "aab", "aba", "aab"])[0], True)
 
 
 if __name__ == "__main__":

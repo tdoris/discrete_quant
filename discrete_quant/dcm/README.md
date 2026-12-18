@@ -274,8 +274,9 @@ S.check_laws(h, [data])                                   # [] when no law fails
 ```
 
 A `Summary` declares its observation type, `identity`, `lift`, `combine`,
-optional `remove`, its queries (each with the same question asked of the raw
-data, as the oracle), whether it is exact, whether it is ordered, and its cost.
+optional removal (`remove`, or `remove_first` and `remove_last` for an ordered
+summary), its queries (each with the same question asked of the raw data, as
+the oracle), whether it is exact, whether it is ordered, and its cost.
 
 | Law | Statement | Needed for |
 |---|---|---|
@@ -284,10 +285,20 @@ data, as the oracle), whether it is exact, whether it is ordered, and its cost.
 | L3 commutativity | `combine(a, b) = combine(b, a)` | Any arrival order. Not required of an ordered summary |
 | L4 homomorphism | `T(A + B) = combine(T(A), T(B))` | Any partition of the data |
 | L5 preservation | `answer(T(D)) = direct(D)` for each declared query | The summary being of use |
-| L6 removal | `remove(T(A + {x}), x) = T(A)` | Rolling windows; only where `remove` exists |
+| L6 removal | `remove(T(A + {x}), x) = T(A)`; for an ordered summary, `remove_first` and `remove_last` at the two ends | Rolling windows; only where removal is declared |
 
-`check_laws` tests these on datasets you give it. A pass is evidence on those
-datasets and not a proof.
+`check_laws` tests these on datasets you give it. It is a finite test: a pass is
+evidence on those datasets and not a proof.
+
+- **What it could not test is listed, not passed.** The result is a list of
+  violations with an `untested` attribute: queries that need arguments none
+  were given for, associativity when no dataset has three observations.
+- **A refusal on one side only is a violation.** `answer` and `direct` are
+  evaluated separately. If the state returns a value where the data has no
+  answer, or refuses a question the data answers, L5 fails. When both refuse,
+  the classes of the two errors are not compared.
+- **Ordered removal is checked.** `remove_first` is compared with the state of
+  the sequence without its first observation, and `remove_last` likewise.
 
 | Instance | Kind | Queries | Removal |
 |---|---|---|---|
@@ -296,11 +307,15 @@ datasets and not a proof.
 | `power_sums(d)` | Exact, unordered | Raw and central moments up to order `d` | Cannot detect an absent value |
 | `extremes()` | Exact, unordered | Count, minimum, maximum, range | None is possible |
 | `transitions()` | Exact, **ordered** | Counts of consecutive pairs, runs, changes, first and last | None |
+| `runs()` | Exact, **ordered** | The run-length encoding: every query about order, such as the longest run or the i-th observation | At either end, exact, and refused when the value is not the one there |
 | `float_moments()` | **Approximate** | Mean and variance in float64 | None |
 
 - **Ordered summaries.** `transitions` treats the data as a sequence:
   `combine(a, b)` means "a, then b", it does not commute, and the state carries
   the first and last observation so the junction between blocks is counted.
+  It cannot remove: the state does not hold what the next boundary would be.
+  `runs` keeps the whole sequence as runs, so it can remove at either end, and
+  is compact only when values repeat.
 - **Approximate summaries.** `float_moments` is the contrast case. Float
   addition is not associative, so its state depends on order and partition, and
   `check_laws` reports the violations.
@@ -530,7 +545,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_codec.py` | Canonical bytes: exact round trips, one encoding per object, malformed and non-canonical input, claims verified on load, versions |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
-| `test_second_review.py` | The second review, by issue: single-pass inputs, the elastic-net intercept, squared-error validity, forged evidence, forged results and what a check establishes, the lineage of transformed schemas |
+| `test_second_review.py` | The second review, by issue: single-pass inputs, the elastic-net intercept, squared-error validity, forged evidence, forged results and what a check establishes, the lineage of transformed schemas, asymmetric matrices in the codec, one-sided refusals and ordered removal in the law checker |
 
 ## Review record
 

@@ -87,7 +87,8 @@ class Laws(unittest.TestCase):
                           if (m(2) if n in ("gram", "power_sums") else m()).exactness == S.APPROXIMATE],
                          ["float_moments"])
         self.assertEqual([n for n, m in S.INSTANCES.items()
-                          if (m(2) if n in ("gram", "power_sums") else m()).ordered], ["transitions"])
+                          if (m(2) if n in ("gram", "power_sums") else m()).ordered],
+                         ["transitions", "runs"])
         self.assertFalse(S.extremes().removable)
         self.assertFalse(S.transitions().removable)
         with self.assertRaises(DomainError):
