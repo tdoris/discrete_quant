@@ -26,9 +26,12 @@ from enum import IntEnum
 from math import log
 from typing import NamedTuple
 
+from ..dcm.information import entropy as _entropy
+from ..dcm.stats import rank as _rank
+from ..dcm.structure.weighted import Distribution
 from .errors import StrictTypeError, UndefinedError
 from .radical import RadicalRatio
-from .rational import Rational, _ordering
+from .rational import Rational
 from .strict import require_int
 
 
@@ -289,14 +292,16 @@ class CountTable:
         over non-empty cells. It is 1 iff the table is empirically
         independent and exceeds 1 otherwise. Can be a very large number."""
         n = self._need_total()
-        rows, cols = self.row_totals(), self.column_totals()
-        num = den = 1
-        for i, row in enumerate(self.counts):
-            for j, c in enumerate(row):
-                if c:
-                    num *= (n * c) ** c
-                    den *= (rows[i] * cols[j]) ** c
-        return Rational(num, den)
+        # the foundation gives (R, W) with MI = log(R) / W, where W is the
+        # total of the joint weights in lowest terms; W divides N
+        r, w = _entropy.mutual_information_form(self._joint())
+        return Rational.from_fraction(r ** (n // w))
+
+    def _joint(self):
+        """The table as a foundation Distribution over (row, column) cells."""
+        self._need_total()
+        return Distribution({(i, j): c for i, row in enumerate(self.counts)
+                             for j, c in enumerate(row) if c})
 
     def mutual_information_float(self):
         """Mutual information in nats as a float, for the reporting boundary.
@@ -314,9 +319,7 @@ def compare_mutual_information(a, b):
     MI_a > MI_b  iff  exp(N_a MI_a)^N_b > exp(N_b MI_b)^N_a; both sides are
     rationals, so no logarithm is evaluated.
     """
-    ea, eb = a.mutual_information_exp(), b.mutual_information_exp()
-    na, nb = a.total, b.total
-    return _ordering(ea.num ** nb * eb.den ** na - eb.num ** na * ea.den ** nb)
+    return _entropy.compare_mutual_information(a._joint(), b._joint())
 
 
 class Agreement(NamedTuple):
@@ -450,57 +453,17 @@ class KendallCounts(NamedTuple):
         return RadicalRatio.ratio(self.concordant - self.discordant, a * b)
 
 
-def _inversions(values):
-    """Number of pairs i < j with values[i] > values[j] (merge sort)."""
-    n = len(values)
-    if n < 2:
-        return 0, values
-    mid = n // 2
-    left_count, left = _inversions(values[:mid])
-    right_count, right = _inversions(values[mid:])
-    merged, i, j, count = [], 0, 0, left_count + right_count
-    while i < len(left) and j < len(right):
-        if right[j] < left[i]:
-            merged.append(right[j])
-            j += 1
-            count += len(left) - i
-        else:
-            merged.append(left[i])
-            i += 1
-    merged.extend(left[i:])
-    merged.extend(right[j:])
-    return count, merged
-
-
-def _tied_pairs(sorted_keys):
-    total, run = 0, 1
-    for a, b in zip(sorted_keys, sorted_keys[1:]):
-        if a == b:
-            run += 1
-        else:
-            total += run * (run - 1) // 2
-            run = 1
-    return total + run * (run - 1) // 2 if sorted_keys else 0
-
-
 def kendall_counts(xs, ys):
     """Concordant, discordant and tie counts for two aligned exact series, in
-    O(n log n). Ordering is by exact comparison of ints / Rationals, so it is
-    the same for simple, gross or (conceptually) log returns."""
+    O(n log n) (the foundation's merge-sort count). Ordering is by exact
+    comparison of ints / Rationals, so it is the same for simple, gross or
+    (conceptually) log returns."""
     xs = [_exact(x, "x") for x in xs]
     ys = [_exact(y, "y") for y in ys]
     if len(xs) != len(ys):
         raise ValueError("series must be aligned (same length)")
-    n = len(xs)
-    pairs = sorted(zip(xs, ys))
-    pairs_total = n * (n - 1) // 2
-    tied_x = _tied_pairs([p[0] for p in pairs])
-    tied_both = _tied_pairs(pairs)
-    tied_y = _tied_pairs(sorted(ys))
-    discordant, _ = _inversions([p[1] for p in pairs])
-    concordant = pairs_total - tied_x - tied_y + tied_both - discordant
-    return KendallCounts(n, concordant, discordant, tied_x - tied_both,
-                         tied_y - tied_both, tied_both)
+    k = _rank.kendall(xs, ys)
+    return KendallCounts(len(xs), k.concordant, k.discordant, k.ties_x, k.ties_y, k.ties_both)
 
 
 def kendall_tau_b(xs, ys):

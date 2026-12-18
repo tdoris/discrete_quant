@@ -9,8 +9,11 @@ numbers, and their application to market data.
 | `discrete_quant/discrete/` | The finance package: exact returns, moments, dependence, risk, paths and dynamics on daily and tick data, with experiments. | `discrete_quant/discrete/README.md`, `discrete_quant/discrete/REPORT.md` |
 | `discrete_quant/discrete/reference/` | The two working papers the code implements. | |
 
-`dcm` does not import `discrete`. `discrete` does not yet use `dcm`; the two agree
-where they overlap (`discrete_quant/dcm/tests/test_against_discrete.py`).
+`discrete` is built on `dcm`: its `Rational` is a strict subclass of the
+foundation's `Fraction`, its errors and orderings are the foundation's, and its
+linear algebra, rank statistics and graph operators call the foundation's
+routines (`discrete_quant/discrete/tests/test_foundation.py`). `dcm` does not
+import `discrete`.
 
 ## Tests
 

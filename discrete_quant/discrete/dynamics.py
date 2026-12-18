@@ -24,10 +24,18 @@ out-of-sample question.
 from collections import Counter
 from itertools import product
 
+from ..dcm.operators import calculus as _calculus
+from ..dcm.operators import linalg
+from ..dcm.scalar import semiring as _semiring
+from ..dcm.structure import graph as _graph
 from .errors import StrictTypeError, UndefinedError
-from .rational import Rational
+from .rational import Rational, exact_out, semiring_for
 from .risk import solve_exact
 from .strict import require_int
+
+
+def _rational_rows(rows):
+    return [[Rational._coerce(x) for x in row] for row in rows]
 
 
 def _alphabet(alphabet):
@@ -235,10 +243,7 @@ class TransitionMatrix:
             raise StrictTypeError("can only multiply transition matrices of the same size")
         if other.states != self.states:
             raise ValueError("transition matrices must list the same states in the same order")
-        cols = list(zip(*other.rows))
-        return TransitionMatrix(
-            [[sum((a * b for a, b in zip(row, col) if a and b), Rational(0)) for col in cols]
-             for row in self.rows], self.states)
+        return TransitionMatrix(_rational_rows(linalg.matmul(self.rows, other.rows)), self.states)
 
     def power(self, horizon):
         """T^h exactly, by repeated squaring. Denominators grow roughly
@@ -246,23 +251,13 @@ class TransitionMatrix:
         require_int(horizon, "horizon")
         if horizon < 0:
             raise ValueError("horizon must be non-negative")
-        n = len(self)
-        result = TransitionMatrix(
-            [[Rational(int(i == j)) for j in range(n)] for i in range(n)], self.states)
-        base = self
-        while horizon:
-            if horizon & 1:
-                result = result @ base
-            base = base @ base
-            horizon >>= 1
-        return result
+        return TransitionMatrix(_rational_rows(linalg.matpow(self.rows, horizon)), self.states)
 
     def step(self, distribution):
         """One step of a row distribution: p -> p T."""
         if len(distribution) != len(self) or not all(isinstance(p, Rational) for p in distribution):
             raise StrictTypeError("distribution must be Rationals, one per state")
-        return [sum((p * row[j] for p, row in zip(distribution, self.rows) if p), Rational(0))
-                for j in range(len(self))]
+        return _rational_rows([linalg.matvec(linalg.transpose(self.rows), list(distribution))])[0]
 
     def power_bounds(self, horizon, scale):
         """Certified fixed-point bounds on T^h.
@@ -420,7 +415,7 @@ def gradient(f):
     for x in f:
         if not isinstance(x, Rational):
             require_int(x, "vertex value")
-    return [b - a for a, b in zip(f, f[1:])]
+    return _calculus.difference(f)
 
 
 def ladder_laplacian(n, weights=None):
@@ -438,7 +433,6 @@ def ladder_laplacian(n, weights=None):
 def weighted_laplacian(n, edges):
     """Laplacian of an undirected graph from {(i, j): weight}."""
     _positive(n, "n")
-    lap = [[0] * n for _ in range(n)]
     for (i, j), w in edges.items():
         require_int(i, "vertex")
         require_int(j, "vertex")
@@ -448,11 +442,9 @@ def weighted_laplacian(n, edges):
             raise ValueError("edges join two distinct vertices in range")
         if w < 0:
             raise ValueError("edge weights must be non-negative")
-        lap[i][i] += w
-        lap[j][j] += w
-        lap[i][j] -= w
-        lap[j][i] -= w
-    return lap
+    g = _graph.Graph(range(n), [(i, j, w) for (i, j), w in edges.items() if w], directed=False)
+    integral = all(type(w) is int for w in edges.values())
+    return [[x.numerator if integral else exact_out(x) for x in row] for row in _graph.laplacian(g)]
 
 
 def transition_graph(counts):
@@ -473,12 +465,13 @@ def transition_graph(counts):
 def apply_matrix(matrix, f):
     if any(len(row) != len(f) for row in matrix):
         raise ValueError("matrix and vector sizes differ")
-    return [sum(a * x for a, x in zip(row, f) if a) for row in matrix]
+    f = list(f)
+    return [exact_out(x) for x in linalg.matvec(matrix, f, semiring_for(f, *matrix))]
 
 
 def dirichlet_energy(lap, f):
     """f'Lf = sum over edges of w (f_i - f_j)^2: exact roughness of f."""
-    return sum(a * b for a, b in zip(f, apply_matrix(lap, f)))
+    return exact_out(linalg.dot(list(f), apply_matrix(lap, f)))
 
 
 def polynomial_filter(lap, coefficients, f):
@@ -494,29 +487,19 @@ def polynomial_filter(lap, coefficients, f):
 
 
 def walk_counts(adjacency, length):
-    """A^length: entry (i, j) counts walks of that length from i to j."""
+    """A^length: entry (i, j) counts walks of that length from i to j. The
+    power is taken in the foundation's counting semiring."""
     require_int(length, "length")
     if length < 0:
         raise ValueError("length must be non-negative")
+    adjacency = [list(row) for row in adjacency]
     n = len(adjacency)
     for row in adjacency:
         if len(row) != n:
             raise ValueError("adjacency matrix must be square")
         for x in row:
             require_int(x, "adjacency entry")
-    result = [[int(i == j) for j in range(n)] for i in range(n)]
-    base = [list(r) for r in adjacency]
-
-    def mul(a, b):
-        cols = list(zip(*b))
-        return [[sum(x * y for x, y in zip(row, col)) for col in cols] for row in a]
-
-    while length:
-        if length & 1:
-            result = mul(result, base)
-        base = mul(base, base)
-        length >>= 1
-    return result
+    return linalg.matpow(adjacency, length, _semiring.COUNTING)
 
 
 # -- path words ---------------------------------------------------------------

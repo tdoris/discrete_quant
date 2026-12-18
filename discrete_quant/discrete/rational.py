@@ -14,6 +14,7 @@ import re
 from fractions import Fraction
 
 from ..dcm.core import Ordering, ordering_of
+from ..dcm.scalar import semiring as _semiring
 from ..dcm.scalar.modular import round_fraction
 from .errors import StrictTypeError
 from .strict import require_int
@@ -202,6 +203,23 @@ class Rational(Fraction):
 
     def __str__(self):
         return str(self.numerator) if self.denominator == 1 else f"{self.numerator}/{self.denominator}"
+
+
+def semiring_for(*collections):
+    """The foundation semiring in which to combine the given values: the
+    integers when every value is an int (so results stay ints), otherwise
+    the rationals."""
+    for values in collections:
+        for x in values:
+            if type(x) is not int:
+                return _semiring.RATIONAL
+    return _semiring.INTEGER
+
+
+def exact_out(x):
+    """A value returned by the foundation, in this package's types: an int
+    stays an int and a Fraction becomes a Rational."""
+    return x if type(x) is int else Rational.from_fraction(x)
 
 
 def compare_rational(a, b):

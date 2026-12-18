@@ -11,6 +11,23 @@ Results are in [REPORT.md](REPORT.md).
 The core is pure standard library, Python 3.12: the reference oracle, written
 for clarity. Optional C++ kernels in `native/` return identical results faster.
 
+It is built on the foundation package `dcm` (`../dcm/README.md`):
+
+| Here | From the foundation |
+|---|---|
+| `Rational` | A strict subclass of `fractions.Fraction`, the foundation's number type. Foundation routines accept a `Rational` as it is; every operator, including `==`, refuses a float or a bool |
+| `Ordering`, `StrictTypeError`, `DiscreteError`, `require_int` | The foundation's own. `UndefinedError` extends its `DomainError` |
+| `psd_check`, `solve_exact`, `ols`, `TransitionMatrix.stationary` | `linalg.psd_decide` and `linalg.solve` (fraction-free elimination) |
+| `quadratic_form`, `apply_matrix`, `dirichlet_energy`, `polynomial_filter`, `walk_counts`, `TransitionMatrix` products and powers | `linalg.matvec`, `dot`, `matmul`, `matpow` in the integer, rational or counting semiring |
+| `weighted_laplacian`, `ladder_laplacian`, `gradient` | `structure.graph.laplacian`, `calculus.difference` |
+| `kendall_counts` | `stats.rank.kendall` (merge-sort count) |
+| `correlation_above`, `compare_correlation(s)` | `stats.sufficient.Correlation` |
+| `mutual_information_exp`, `compare_mutual_information` | `information.entropy` |
+
+The integer accumulators (`Moments`, `GramAccumulator`, `CountTable`,
+`TransitionCounts`), `RadicalRatio`, money, ladders, clocks and path statistics
+are specific to this package.
+
 | Module | Contents | Reference |
 |---|---|---|
 | `rational.py` | `Rational`, `Ordering`, `compare_rational`, `div_round_half_even` | §3 |
@@ -79,9 +96,11 @@ From the repository root:
 python3 -m unittest discover -s discrete_quant/discrete/tests -t .
 ```
 
-The suite covers the §13 property list for this layer, using
-`fractions.Fraction` as an independent oracle and the document's worked
-examples as fixtures.
+The suite covers the §13 property list for this layer, using plain
+`fractions.Fraction` arithmetic and brute-force definitions as independent
+oracles and the document's worked examples as fixtures. `test_foundation.py`
+checks each routine delegated to `dcm` against a second, independent route there
+(the certified definiteness check, p-adic lifting, the pairwise Kendall count).
 
 ## A1 parity report
 

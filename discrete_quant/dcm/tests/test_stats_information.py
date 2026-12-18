@@ -114,6 +114,17 @@ class RankTest(unittest.TestCase):
         self.assertEqual(rank.sign_agreement([1, -1, 0, 2], [3, 4, 5, 6]), (2, 1, 1))
 
 
+class KendallFastTest(unittest.TestCase):
+    def test_merge_sort_counts_equal_the_pairwise_definition(self):
+        rng = random.Random(21)
+        for _ in range(300):
+            n = rng.randint(0, 40)
+            xs = [F(rng.randint(-5, 5), rng.randint(1, 3)) for _ in range(n)]
+            ys = [rng.randint(-4, 4) for _ in range(n)]
+            self.assertEqual(rank.kendall(xs, ys), rank.kendall_direct(xs, ys))
+        self.assertEqual(rank.kendall([1, 2, 3], [3, 2, 1]).discordant, 3)
+
+
 class ExactTestsTest(unittest.TestCase):
     def test_binomial_and_sign(self):
         self.assertEqual(X.binomial_test(8, 10), F(7, 64))

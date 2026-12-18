@@ -21,9 +21,10 @@ Correlation and its predicates are scale-invariant.
 from collections import deque
 from typing import NamedTuple
 
+from ..dcm.stats.sufficient import Correlation
 from .errors import StrictTypeError, UndefinedError
 from .radical import RadicalRatio
-from .rational import Ordering, Rational
+from .rational import Rational
 from .strict import require_int
 
 
@@ -207,6 +208,13 @@ def _threshold(threshold):
     return t
 
 
+def _correlation(moments):
+    """The foundation's exact correlation object C / sqrt(A B) for a set of
+    moments, after this package's own check that it is defined."""
+    moments._need_correlation()
+    return Correlation(moments.C, moments.A, moments.B)
+
+
 def correlation_above(moments, threshold):
     """Exact predicate ``rho > threshold`` (strict), with no square root.
 
@@ -214,25 +222,17 @@ def correlation_above(moments, threshold):
     For threshold a/b <  0:  rho > a/b  iff  C >= 0 or b^2 C^2 < a^2 A B.
     Raises ``UndefinedError`` when the correlation itself is undefined.
     """
-    moments._need_correlation()
-    t = _threshold(threshold)
-    a, b = t.num, t.den
-    c = moments.C
-    lhs = b * b * c * c
-    rhs = a * a * moments.A * moments.B
-    if a >= 0:
-        return c > 0 and lhs > rhs
-    return c >= 0 or lhs < rhs
+    return _correlation(moments).exceeds(_threshold(threshold))
 
 
 def compare_correlation(moments, threshold):
     """Three-way exact comparison of rho with a rational threshold."""
-    return moments.correlation().compare(_threshold(threshold))
+    return _correlation(moments).compare_to(_threshold(threshold))
 
 
 def compare_correlations(m1, m2):
     """Three-way exact comparison of two correlations."""
-    return m1.correlation().compare(m2.correlation())
+    return _correlation(m1).compare(_correlation(m2))
 
 
 class RollingMoments:

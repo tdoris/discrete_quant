@@ -8,6 +8,7 @@ carrying what an independent checker needs (see ``dcm.certify``).
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 from fractions import Fraction
 from math import gcd, lcm
 
@@ -125,7 +126,7 @@ def closure(a, sr):
 def dot(u, v):
     if len(u) != len(v):
         raise DimensionError("vectors differ in length")
-    return sum((x * y for x, y in zip(u, v)), Fraction(0))
+    return sum(x * y for x, y in zip(u, v))    # integers in, an integer out
 
 
 def integerise(a):
@@ -294,6 +295,43 @@ def _eliminate(aug, ncols, budget):
     return pivots
 
 
+def _solve_fraction_free(a, h, budget):
+    """The solution of a square rational system, or None when the matrix is
+    singular. Each row of [A | h] is scaled to integers (which leaves the
+    solution unchanged), eliminated by the Bareiss recurrence with row
+    exchanges, and back-substituted. Intermediate entries are minors of the
+    scaled matrix, so they stay integers of bounded size."""
+    n = len(a)
+    aug = integerise([a[i] + [h[i]] for i in range(n)])[0]
+    prev = 1
+    for k in range(n):
+        swap = next((r for r in range(k, n) if aug[r][k] != 0), None)
+        if swap is None:
+            return None
+        if swap != k:
+            aug[k], aug[swap] = aug[swap], aug[k]
+        pivot, top = aug[k][k], aug[k]
+        for i in range(k + 1, n):
+            row, f = aug[i], aug[i][k]
+            for j in range(k + 1, n + 1):
+                row[j] = (pivot * row[j] - f * top[j]) // prev
+            row[k] = 0
+            budget.spend()
+            if budget.bits is not None:
+                for j in range(k + 1, n + 1):
+                    budget.check(row[j])
+        prev = pivot
+    x = [Fraction(0)] * n
+    for i in range(n - 1, -1, -1):
+        acc = Fraction(aug[i][n])
+        for j in range(i + 1, n):
+            if aug[i][j]:
+                acc -= x[j] * aug[i][j]
+        x[i] = budget.check(acc / aug[i][i])
+        budget.spend()
+    return x
+
+
 def rref(a, budget=None):
     """Reduced row echelon form and pivot columns."""
     budget = budget_or_default(budget)
@@ -316,6 +354,17 @@ def solve(a, h, budget=None):
         raise DimensionError("right-hand side does not match the matrix")
     if rows == 0:
         raise DimensionError("empty system")
+    if rows == cols:
+        # A square system is usually nonsingular. Fraction-free elimination
+        # on integers decides that and solves it at a fraction of the cost of
+        # rational elimination; a singular matrix falls through to the
+        # general method, which also produces the certificates.
+        try:
+            x = _solve_fraction_free(a, h, budget)
+        except BudgetExceeded as exc:
+            return ResourceLimit(str(exc))
+        if x is not None:
+            return Unique(tuple(x), rank_witness([(integerise(a)[0], rows)]))
     aug = [a[i] + [h[i]] + [Fraction(int(i == j)) for j in range(rows)] for i in range(rows)]
     try:
         pivots = _eliminate(aug, cols, budget)
@@ -416,6 +465,51 @@ class PsdResult:
     congruence: tuple
     diagonal: tuple
     witness: tuple
+
+
+class PsdDecision(NamedTuple):
+    """Outcome of ``psd_decide``: no certificate, only the decision."""
+
+    is_psd: bool
+    rank: int       # exact rank when is_psd, otherwise the number of pivots taken
+    is_pd: bool
+
+
+def psd_decide(mat):
+    """Decide positive semidefiniteness of a symmetric matrix, fraction-free.
+
+    Symmetric Bareiss elimination on the integer-scaled matrix. A zero pivot
+    is acceptable only when the rest of its row is zero; a negative pivot,
+    or a zero pivot beside a non-zero entry, shows the matrix is not PSD. No
+    tolerance is involved: a singular PSD matrix is reported PSD with its
+    exact rank. Much cheaper than ``psd_check``, which also returns a
+    congruence or a witness that can be verified independently.
+    """
+    s = matrix(mat)
+    n, k = shape(s)
+    if n != k:
+        raise DimensionError("definiteness needs a square matrix")
+    if any(s[i][j] != s[j][i] for i in range(n) for j in range(i)):
+        raise DomainError("matrix is not symmetric")
+    scale = lcm(*[x.denominator for row in s for x in row]) if n else 1
+    a = [[x.numerator * (scale // x.denominator) for x in row] for row in s]
+    prev, rank = 1, 0
+    for c in range(n):
+        pivot = a[c][c]
+        if pivot < 0:
+            return PsdDecision(False, rank, False)
+        if pivot == 0:
+            if any(a[c][j] for j in range(c + 1, n)):
+                return PsdDecision(False, rank, False)
+            continue
+        top = a[c]
+        for i in range(c + 1, n):
+            row, f = a[i], a[i][c]
+            for j in range(i, n):
+                row[j] = a[j][i] = (pivot * row[j] - f * top[j]) // prev
+        prev = pivot
+        rank += 1
+    return PsdDecision(True, rank, rank == n)
 
 
 def psd_check(mat):

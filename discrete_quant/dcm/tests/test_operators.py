@@ -351,5 +351,55 @@ class AggregateTest(unittest.TestCase):
             aggregate.total([0.5])
 
 
+class FastKernelsTest(unittest.TestCase):
+    """The fraction-free paths against the general rational ones."""
+
+    def test_square_solve_matches_modular_solver_and_certifies(self):
+        from discrete_quant.dcm.certify import LinearSystem, Valid, verify
+        rng = random.Random(11)
+        seen = set()
+        for _ in range(150):
+            n = rng.randint(1, 6)
+            a = [[F(rng.randint(-6, 6), rng.randint(1, 4)) for _ in range(n)] for _ in range(n)]
+            if rng.random() < 0.3 and n > 1:
+                a[-1] = [2 * x for x in a[0]]                     # singular
+            h = [F(rng.randint(-6, 6), rng.randint(1, 3)) for _ in range(n)]
+            res = L.solve(a, h)
+            seen.add(type(res).__name__)
+            self.assertIsInstance(verify(LinearSystem(tuple(map(tuple, a)), tuple(h)), res), Valid)
+            if isinstance(res, L.Unique):
+                self.assertEqual([sum(x * y for x, y in zip(row, res.solution)) for row in a], h)
+                ints, _ = L.integerise([row + [v] for row, v in zip(a, h)])
+                dix = modsolve.solve_dixon([r[:-1] for r in ints], [r[-1] for r in ints])
+                self.assertEqual(dix.solution, res.solution)
+        self.assertEqual(seen, {"Unique", "AffineFamily", "Inconsistent"})
+
+    def test_square_solve_budgets(self):
+        a = [[F(1, 3), 2, 1], [5, 7, 2], [1, 1, 9]]
+        self.assertIsInstance(L.solve(a, [1, 1, 1], Budget(steps=1)), ResourceLimit)
+        self.assertIsInstance(L.solve(a, [1, 1, 1], Budget(bits=3)), ResourceLimit)
+        self.assertIsInstance(L.solve(a, [1, 1, 1], Budget(steps=1000, bits=200)), L.Unique)
+
+    def test_psd_decide_agrees_with_certified_check(self):
+        rng = random.Random(12)
+        for _ in range(200):
+            n, k = rng.randint(1, 6), rng.randint(1, 7)
+            b = [[rng.randint(-4, 4) for _ in range(n)] for _ in range(k)]
+            g = [[F(sum(b[r][i] * b[r][j] for r in range(k)), 3) for j in range(n)] for i in range(n)]
+            if rng.random() < 0.4:
+                i = rng.randrange(n)
+                g[i][i] -= rng.randint(1, 30)
+            fast, full = L.psd_decide(g), L.psd_check(g)
+            self.assertEqual((fast.is_psd, fast.is_pd), (full.is_psd, full.is_pd))
+            if fast.is_psd:
+                self.assertEqual(fast.rank, full.rank)
+        self.assertEqual(L.psd_decide([[0, 1], [1, 0]]), (False, 0, False))
+        self.assertEqual(L.psd_decide([[0, 0], [0, 0]]), (True, 0, False))
+        with self.assertRaises(DomainError):
+            L.psd_decide([[1, 2], [3, 4]])
+        with self.assertRaises(StrictTypeError):
+            L.psd_decide([[1.0]])
+
+
 if __name__ == "__main__":
     unittest.main()

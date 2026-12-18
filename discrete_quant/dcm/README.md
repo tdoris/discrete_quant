@@ -112,7 +112,7 @@ only when the result is refined.
 |---|---|
 | Linear solve | Fraction-free elimination; solution as an integer vector over one denominator (`solve_integer`); a prime that witnesses the rank |
 | Determinant, rank, inverse | Bareiss elimination; rank modulo a prime as a certified lower bound |
-| Positive definiteness | A congruence `T M Tᵗ = D` with rational `T`, or an integer vector `v` with `vᵗMv < 0` |
+| Positive definiteness | `psd_check`: a congruence `T M Tᵗ = D` with rational `T`, or an integer vector `v` with `vᵗMv < 0`. `psd_decide`: the decision alone, by fraction-free symmetric elimination, about 25 times cheaper |
 | Eigenvalues | The characteristic polynomial; eigenvalues as algebraic numbers; the spectral gap compared exactly |
 | Derivative, integral | Difference and summation operators; falling-factorial basis; discrete product rule |
 | Fourier transform, convolution | Walsh–Hadamard and number-theoretic transforms; convolution exact by CRT |
@@ -152,15 +152,19 @@ therefore proves a lower bound, and the solution proves the matching upper bound
 `python -m discrete_quant.dcm.bench` prints these tables. The float column is Gaussian
 elimination in plain Python, so both columns run in the same interpreter.
 
-| Task | Rational | Dixon | Multi-modular | Float | Check | Solution bits | Float error |
+| Task | `solve` | Dixon | Multi-modular | Float | Check | Solution bits | Float error |
 |---|---|---|---|---|---|---|---|
-| solve 10×10, entries < 100 | 2.6 ms | 0.6 ms | 1.4 ms | 0.0 ms | 0.4 ms | 69 | 1.3e-15 |
-| solve 20×20 | 19 ms | 3.0 ms | 14 ms | 0.1 ms | 1.8 ms | 149 | 1.2e-15 |
-| solve 40×40 | 203 ms | 19 ms | 205 ms | 0.7 ms | 10 ms | 314 | 1.8e-14 |
-| solve 80×80 | 2,843 ms | 134 ms | 3,160 ms | 4.8 ms | 71 ms | 666 | 2.0e-14 |
-| Hilbert 6×6 | 0.4 ms | | | 0.0 ms | | 13 | 1.9e-10 relative |
-| Hilbert 10×10 | 1.7 ms | | | 0.0 ms | | 23 | 1.9e-04 relative |
-| Hilbert 14×14 | 4.4 ms | | | 0.1 ms | | 33 | 11 relative |
+| solve 10×10, entries < 100 | 0.5 ms | 0.7 ms | 1.5 ms | 0.0 ms | 0.4 ms | 69 | 1.3e-15 |
+| solve 20×20 | 2.3 ms | 3.1 ms | 15 ms | 0.1 ms | 1.8 ms | 149 | 1.2e-15 |
+| solve 40×40 | 14 ms | 19 ms | 207 ms | 0.7 ms | 10 ms | 314 | 1.8e-14 |
+| solve 80×80 | 111 ms | 143 ms | 3,309 ms | 4.8 ms | 70 ms | 666 | 2.0e-14 |
+| Hilbert 6×6 | 0.2 ms | | | 0.0 ms | | 13 | 1.9e-10 relative |
+| Hilbert 10×10 | 0.4 ms | | | 0.0 ms | | 23 | 1.9e-04 relative |
+| Hilbert 14×14 | 0.8 ms | | | 0.1 ms | | 33 | 11 relative |
+
+`solve` eliminates a square system fraction-free on integers and falls back to
+rational elimination only when the matrix is singular. Rational elimination on
+the same 80×80 system takes about 2,800 ms.
 
 | Task | Time | Size |
 |---|---|---|
@@ -172,8 +176,8 @@ elimination in plain Python, so both columns run in the same interpreter.
 
 - Solution size grows roughly linearly with dimension for bounded integer entries:
   about 8 bits per row.
-- Dixon lifting is the fastest exact solver here and is about 28 times the cost of
-  the float elimination at 80×80. Plain rational elimination is about 600 times.
+- At 80×80 the fraction-free `solve` costs about 23 times the float elimination and
+  Dixon lifting about 30 times. Rational elimination costs about 600 times.
 - Checking a linear certificate costs 2–20% of producing it. Checking a
   definiteness certificate costs more than producing it, because the check
   multiplies full rational matrices.
@@ -198,7 +202,6 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_geometry_dynamics.py` | Predicates, homology of standard complexes, orbits, decision processes |
 | `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
 | `test_spec_examples.py` | Every worked example in the specification |
-| `test_against_discrete.py` | Agreement with the separately written `discrete` finance package |
 | `test_review.py` | A regression test for each defect found in review |
 
 ## Review record
@@ -251,8 +254,11 @@ grew without bound.
   returns `UNDETERMINED` when the budget ends.
 - **Formal proof.** No part is machine-checked. The certificates are checked by
   independent code, which is a weaker guarantee.
-- **The `discrete` finance package** has not been moved onto `dcm`. The two agree
-  where they overlap (`test_against_discrete.py`).
+- **The `discrete` finance package** uses `dcm` for its number type, errors,
+  linear solves, definiteness, rank statistics, correlation and mutual-information
+  comparisons, and graph and matrix operators. Its integer accumulators, price
+  ladders, clocks and path statistics are its own; `dcm` has no counterpart for
+  them. `dcm` never imports it.
 
 ## Specification workstreams
 

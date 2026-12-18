@@ -54,7 +54,60 @@ class KendallCounts:
         return Correlation(self.concordant - self.discordant, nx, ny)
 
 
+def _inversions(values):
+    """(number of pairs i < j with values[i] > values[j], sorted copy)."""
+    n = len(values)
+    if n < 2:
+        return 0, values
+    mid = n // 2
+    left_count, left = _inversions(values[:mid])
+    right_count, right = _inversions(values[mid:])
+    merged, i, j, count = [], 0, 0, left_count + right_count
+    while i < len(left) and j < len(right):
+        if right[j] < left[i]:
+            merged.append(right[j])
+            j += 1
+            count += len(left) - i
+        else:
+            merged.append(left[i])
+            i += 1
+    merged.extend(left[i:])
+    merged.extend(right[j:])
+    return count, merged
+
+
+def _tied_pairs(sorted_keys):
+    total, run = 0, 1
+    for a, b in zip(sorted_keys, sorted_keys[1:]):
+        if a == b:
+            run += 1
+        else:
+            total += run * (run - 1) // 2
+            run = 1
+    return total + run * (run - 1) // 2 if sorted_keys else 0
+
+
 def kendall(xs, ys):
+    """Concordant, discordant and tie counts in O(n log n): sort by x, then
+    count inversions of y by merge sort. Order is decided by exact
+    comparison, so the counts are the same for any strictly increasing
+    transformation of either sample."""
+    xs, ys = require_exact(xs, "an observation"), require_exact(ys, "an observation")
+    if len(xs) != len(ys):
+        raise DimensionError("samples differ in length")
+    n = len(xs)
+    pairs = sorted(zip(xs, ys))
+    tied_x = _tied_pairs([p[0] for p in pairs])
+    tied_both = _tied_pairs(pairs)
+    tied_y = _tied_pairs(sorted(ys))
+    discordant, _ = _inversions([p[1] for p in pairs])
+    concordant = n * (n - 1) // 2 - tied_x - tied_y + tied_both - discordant
+    return KendallCounts(concordant, discordant, tied_x - tied_both, tied_y - tied_both, tied_both)
+
+
+def kendall_direct(xs, ys):
+    """The same counts by comparing every pair: the O(n^2) definition, kept
+    as an independent check of ``kendall``."""
     xs, ys = require_exact(xs, "an observation"), require_exact(ys, "an observation")
     if len(xs) != len(ys):
         raise DimensionError("samples differ in length")

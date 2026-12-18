@@ -21,10 +21,12 @@ and column i is read as x_i / scales[i].
 from math import lcm
 from typing import NamedTuple
 
+from ..dcm.core import ordering_of
+from ..dcm.operators import linalg
 from .errors import StrictTypeError, UndefinedError
 from .moments import Moments
 from .radical import RadicalRatio
-from .rational import Ordering, Rational, _ordering
+from .rational import Rational, exact_out, semiring_for
 from .strict import require_int
 
 
@@ -63,7 +65,7 @@ def _checked_matrix(matrix):
         if len(row) != m:
             raise ValueError("matrix must be square")
         for x in row:
-            if type(x) is not int and not isinstance(x, Rational):
+            if Rational._coerce(x) is None:
                 raise StrictTypeError(
                     f"matrix entries must be int or Rational, got {type(x).__name__}"
                 )
@@ -73,21 +75,16 @@ def _checked_matrix(matrix):
 def quadratic_form(matrix, v):
     """v' M v for an integer (or Rational) square matrix and integer vector."""
     matrix = _checked_matrix(matrix)
-    m = len(matrix)
-    v = _int_vector(v, m)
-    total = 0
-    for i in range(m):
-        if v[i]:
-            row = matrix[i]
-            total += v[i] * sum(row[j] * v[j] for j in range(m) if v[j])
-    return total
+    v = _int_vector(v, len(matrix))
+    # the foundation's product in the integer semiring keeps ints as ints
+    sr = semiring_for(*matrix)
+    return exact_out(linalg.dot(v, linalg.matvec(matrix, v, sr)))
 
 
 def _integer_matrix(matrix):
     """Scale a symmetric int/Rational matrix by a positive integer so that all
     entries are ints. Returns the integer matrix."""
-    rows = [[x if isinstance(x, Rational) else Rational(x) for x in row]
-            for row in _checked_matrix(matrix)]
+    rows = [[Rational._coerce(x) for x in row] for row in _checked_matrix(matrix)]
     m = len(rows)
     scale = lcm(*(x.den for row in rows for x in row)) if m else 1
     return [[x.num * (scale // x.den) for x in row] for row in rows]
@@ -226,7 +223,7 @@ def compare_portfolio_variance(acc, v1, v2, weight_den1=1, weight_den2=1, scales
     their volatilities), with no square root."""
     a = acc.portfolio_variance(v1, weight_den1, scales)
     b = acc.portfolio_variance(v2, weight_den2, scales)
-    return _ordering(a.num * b.den - b.num * a.den)
+    return ordering_of((a > b) - (a < b))
 
 
 def volatility_within_budget(acc, v, budget, weight_den=1, scales=1, periods=1):
@@ -246,44 +243,20 @@ def volatility_within_budget(acc, v, budget, weight_den=1, scales=1, periods=1):
 
 # -- positive semidefiniteness ------------------------------------------------
 
-class PsdResult(NamedTuple):
-    is_psd: bool
-    rank: int       # exact rank when is_psd, else the number of pivots taken
-    is_pd: bool     # positive definite (full rank)
+# (is_psd, rank, is_pd): rank is exact when is_psd, else the pivots taken.
+PsdResult = linalg.PsdDecision
 
 
 def psd_check(matrix):
     """Exact positive-semidefiniteness test for a symmetric int/Rational matrix.
 
-    Fraction-free (Bareiss) symmetric elimination on integers. A zero pivot is
-    acceptable only if its remaining row is entirely zero; a negative pivot, or
-    a zero pivot with a nonzero entry beside it, proves the matrix is not PSD.
-    No tolerance is involved: a singular PSD matrix is reported as PSD with
-    its exact rank.
+    The decision is the foundation's fraction-free symmetric elimination
+    (``dcm.operators.linalg.psd_decide``). No tolerance is involved: a
+    singular PSD matrix is reported as PSD with its exact rank. For a result
+    that carries a certificate another program can check, use
+    ``dcm.operators.linalg.psd_check``.
     """
-    a = _integer_matrix(matrix)
-    m = len(a)
-    for i in range(m):
-        for j in range(i):
-            if a[i][j] != a[j][i]:
-                raise ValueError("matrix must be symmetric")
-    prev, rank = 1, 0
-    for k in range(m):
-        pivot = a[k][k]
-        if pivot < 0:
-            return PsdResult(False, rank, False)
-        if pivot == 0:
-            if any(a[k][j] for j in range(k + 1, m)):
-                return PsdResult(False, rank, False)
-            continue
-        for i in range(k + 1, m):
-            for j in range(i, m):
-                value, rem = divmod(pivot * a[i][j] - a[i][k] * a[k][j], prev)
-                assert rem == 0, "Bareiss division must be exact"
-                a[i][j] = a[j][i] = value
-        prev = pivot
-        rank += 1
-    return PsdResult(True, rank, rank == m)
+    return linalg.psd_decide(_checked_matrix(matrix))
 
 
 def diagonal_target(cov):
@@ -314,54 +287,25 @@ def shrink(cov, target, weight):
 def solve_exact(a, b):
     """Solve A x = b exactly for a square int/Rational system.
 
-    Fraction-free (Bareiss) forward elimination with row exchanges on the
-    integer-scaled augmented matrix, then back-substitution in Rationals.
-    Raises ``UndefinedError`` if A is singular.
+    Delegates to the foundation's solver, which eliminates fraction-free on
+    integers. Raises ``UndefinedError`` if A is singular.
     """
+    a = [list(row) for row in a]
+    b = list(b)
     m = len(a)
     if len(b) != m:
         raise ValueError("right-hand side has the wrong length")
-    aug = _rect_integer([list(row) + [b[i]] for i, row in enumerate(a)], m + 1)
-    prev = 1
-    for k in range(m):
-        swap = next((r for r in range(k, m) if aug[r][k] != 0), None)
-        if swap is None:
-            raise UndefinedError("singular system: no unique solution")
-        if swap != k:
-            aug[k], aug[swap] = aug[swap], aug[k]
-        pivot = aug[k][k]
-        for i in range(k + 1, m):
-            for j in range(k + 1, m + 1):
-                value, rem = divmod(pivot * aug[i][j] - aug[i][k] * aug[k][j], prev)
-                assert rem == 0, "Bareiss division must be exact"
-                aug[i][j] = value
-            aug[i][k] = 0
-        prev = pivot
-    x = [Rational(0)] * m
-    for i in range(m - 1, -1, -1):
-        acc = Rational(aug[i][m])
-        for j in range(i + 1, m):
-            acc = acc - x[j] * aug[i][j]
-        x[i] = acc / aug[i][i]
-    return x
-
-
-def _rect_integer(rows, width):
-    """Scale each ROW of an int/Rational matrix to integers (row scaling does
-    not change the solution of the augmented system)."""
-    out = []
-    for row in rows:
-        if len(row) != width:
-            raise ValueError("matrix must be square")
-        vals = []
-        for x in row:
-            r = Rational._coerce(x)
-            if r is None:
-                raise StrictTypeError("entries must be int or Rational")
-            vals.append(r)
-        scale = lcm(*(v.den for v in vals))
-        out.append([v.num * (scale // v.den) for v in vals])
-    return out
+    if any(len(row) != m for row in a):
+        raise ValueError("matrix must be square")
+    for x in (x for row in a + [b] for x in row):
+        if Rational._coerce(x) is None:
+            raise StrictTypeError("entries must be int or Rational")
+    if m == 0:
+        return []
+    res = linalg.solve(a, b)
+    if not isinstance(res, linalg.Unique):
+        raise UndefinedError("singular system: no unique solution")
+    return [Rational.from_fraction(x) for x in res.solution]
 
 
 class OlsResult(NamedTuple):
