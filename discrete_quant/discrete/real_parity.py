@@ -86,7 +86,7 @@ class ExactStats:
                       for upper, lower in zip(ranked, ranked[1:]))
         if overlap:
             def cmp(p, q):
-                return int(self.radical[p].compare(self.radical[q])) or ((p > q) - (p < q))
+                return self.radical[p].compare(self.radical[q]).value or ((p > q) - (p < q))
             ranked = sorted(pairs, key=cmp_to_key(cmp), reverse=True)
         return ranked
 

@@ -1,15 +1,19 @@
-"""Exception types for the exact numeric core."""
+"""Exception types for the finance package.
+
+They extend the foundation's hierarchy (``dcm.core``), so an error raised by
+a foundation routine on behalf of this package is caught by the same handlers.
+"""
+
+from ..dcm.core import DcmError, DomainError, StrictTypeError
+
+# The base class and the strict-type error are the foundation's own.
+DiscreteError = DcmError
+
+__all__ = ["DiscreteError", "StrictTypeError", "UndefinedError", "ScaleMismatchError",
+           "UnitMismatchError", "OffLadderError", "LadderVersionError"]
 
 
-class DiscreteError(Exception):
-    """Base class for all errors raised by the discrete core."""
-
-
-class StrictTypeError(DiscreteError, TypeError):
-    """A float (or other non-exact value) reached the strict core."""
-
-
-class UndefinedError(DiscreteError, ArithmeticError):
+class UndefinedError(DomainError, ArithmeticError):
     """The requested quantity is mathematically undefined on this input
     (e.g. correlation of a constant series, variance with n < 2)."""
 

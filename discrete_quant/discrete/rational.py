@@ -1,33 +1,30 @@
-"""Exact rational numbers on Python integers.
+"""Exact rational numbers for the finance package.
 
-``Rational`` is the core type; ``fractions.Fraction`` is used only as an
-independent oracle in the tests. Values are always stored in canonical form
-(positive denominator, gcd 1), so equality and hashing are structural.
-Floats are rejected everywhere, including in ``==``.
+``Rational`` is a strict subclass of ``fractions.Fraction``, the number type
+of the foundation (``dcm``). Being a Fraction, a Rational is accepted as it
+is by every foundation routine, and a Fraction returned by one is accepted
+here. What the subclass adds is strictness inside arithmetic: a float or a
+bool is refused by every operator, including ``==``, where a plain Fraction
+would silently return a float.
+
+Values are in canonical form (positive denominator, gcd 1).
 """
 
 import re
-from enum import IntEnum
 from fractions import Fraction
-from math import gcd
 
+from ..dcm.core import Ordering, ordering_of
+from ..dcm.scalar.modular import round_fraction
 from .errors import StrictTypeError
 from .strict import require_int
+
+__all__ = ["Ordering", "Rational", "compare_rational", "div_round_half_even"]
 
 _DECIMAL_RE = re.compile(r"([+-]?)(\d+)(?:\.(\d+))?")
 
 
-class Ordering(IntEnum):
-    LESS = -1
-    EQUAL = 0
-    GREATER = 1
-
-    def reverse(self):
-        return Ordering(-self.value)
-
-
 def _ordering(diff):
-    return Ordering((diff > 0) - (diff < 0))
+    return ordering_of(diff)
 
 
 def div_round_half_even(num, den):
@@ -36,29 +33,47 @@ def div_round_half_even(num, den):
     require_int(den, "den")
     if den <= 0:
         raise ValueError("den must be positive")
-    q, rem = divmod(num, den)  # floor quotient, 0 <= rem < den
-    twice = 2 * rem
-    if twice > den or (twice == den and q & 1):
-        q += 1
-    return q
+    return round_fraction(Fraction(num, den), "half_even")[0]
 
 
-class Rational:
-    __slots__ = ("_num", "_den")
+def _wrap(f):
+    """A Fraction in lowest terms as a Rational, without a second gcd."""
+    return Rational._from_coprime_ints(f.numerator, f.denominator)
 
-    def __init__(self, num, den=1):
+
+def _binary(name, reflected=False):
+    op = getattr(Fraction, name)
+
+    def method(self, other):
+        o = Rational._coerce(other)
+        if o is None:
+            return NotImplemented
+        return _wrap(op(o, self) if reflected else op(self, o))
+
+    return method
+
+
+def _relation(name):
+    op = getattr(Fraction, name)
+
+    def method(self, other):
+        o = Rational._coerce(other)
+        if o is None:
+            return NotImplemented
+        return op(self, o)
+
+    return method
+
+
+class Rational(Fraction):
+    __slots__ = ()
+
+    def __new__(cls, num=0, den=1):
         require_int(num, "num")
         require_int(den, "den")
         if den == 0:
             raise ZeroDivisionError("Rational with zero denominator")
-        if den < 0:
-            num, den = -num, -den
-        g = gcd(num, den)
-        if g > 1:
-            num //= g
-            den //= g
-        self._num = num
-        self._den = den
+        return super().__new__(cls, num, den)
 
     # -- construction / boundary conversions ---------------------------------
 
@@ -78,156 +93,115 @@ class Rational:
     def from_fraction(cls, f):
         if not isinstance(f, Fraction):
             raise StrictTypeError("from_fraction expects a Fraction")
-        return cls(f.numerator, f.denominator)
+        return f if isinstance(f, Rational) else _wrap(f)
 
     def as_fraction(self):
-        return Fraction(self._num, self._den)
+        return Fraction(self.numerator, self.denominator)
 
     def to_float(self):
         """Explicit float conversion, for the reporting/ML boundary only."""
-        return self._num / self._den
+        return self.numerator / self.denominator
+
+    def __float__(self):
+        raise StrictTypeError("no implicit float conversion: use to_float() at the boundary")
 
     # -- accessors -----------------------------------------------------------
 
     @property
     def num(self):
-        return self._num
+        return self.numerator
 
     @property
     def den(self):
-        return self._den
+        return self.denominator
 
     @property
     def sign(self):
-        return (self._num > 0) - (self._num < 0)
+        n = self.numerator
+        return (n > 0) - (n < 0)
 
     def is_integer(self):
-        return self._den == 1
+        return self.denominator == 1
 
     def floor(self):
-        return self._num // self._den
+        return self.numerator // self.denominator
 
     def round_half_even(self):
-        return div_round_half_even(self._num, self._den)
+        return round_fraction(self, "half_even")[0]
 
     def reciprocal(self):
-        return Rational(self._den, self._num)
+        return Rational(self.denominator, self.numerator)
 
     # -- arithmetic ----------------------------------------------------------
 
     @staticmethod
     def _coerce(other):
+        """A Rational for an int or any Fraction; None for a foreign type.
+        Floats and bools are refused outright."""
         if isinstance(other, Rational):
             return other
+        if isinstance(other, Fraction):
+            return _wrap(other)
         if type(other) is int:
-            return Rational(other)
+            return _wrap(Fraction(other))
         if isinstance(other, (float, bool)):
             raise StrictTypeError(
                 f"{type(other).__name__} is not allowed in exact arithmetic"
             )
         return None
 
-    def __add__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return Rational(self._num * o._den + o._num * self._den, self._den * o._den)
+    __add__ = _binary("__add__")
+    __radd__ = _binary("__add__", reflected=True)
+    __sub__ = _binary("__sub__")
+    __rsub__ = _binary("__sub__", reflected=True)
+    __mul__ = _binary("__mul__")
+    __rmul__ = _binary("__mul__", reflected=True)
+    __truediv__ = _binary("__truediv__")
+    __rtruediv__ = _binary("__truediv__", reflected=True)
+    __mod__ = _binary("__mod__")
+    __rmod__ = _binary("__mod__", reflected=True)
 
-    __radd__ = __add__
+    def __floordiv__(self, other):
+        o = Rational._coerce(other)
+        return NotImplemented if o is None else Fraction.__floordiv__(self, o)
 
-    def __sub__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return Rational(self._num * o._den - o._num * self._den, self._den * o._den)
-
-    def __rsub__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return o - self
-
-    def __mul__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return Rational(self._num * o._num, self._den * o._den)
-
-    __rmul__ = __mul__
-
-    def __truediv__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return Rational(self._num * o._den, self._den * o._num)
-
-    def __rtruediv__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return o / self
+    def __rfloordiv__(self, other):
+        o = Rational._coerce(other)
+        return NotImplemented if o is None else Fraction.__floordiv__(o, self)
 
     def __pow__(self, exponent):
         require_int(exponent, "exponent")
-        if exponent >= 0:
-            return Rational(self._num**exponent, self._den**exponent)
-        return Rational(self._den**-exponent, self._num**-exponent)
+        return _wrap(Fraction.__pow__(self, exponent))
+
+    def __rpow__(self, base):
+        raise StrictTypeError("a Rational exponent has no exact value in general")
 
     def __neg__(self):
-        return Rational(-self._num, self._den)
+        return _wrap(Fraction.__neg__(self))
 
     def __pos__(self):
         return self
 
     def __abs__(self):
-        return Rational(abs(self._num), self._den)
+        return _wrap(Fraction.__abs__(self))
 
-    def __bool__(self):
-        return self._num != 0
+    # -- comparison ----------------------------------------------------------
 
-    # -- comparison (cross-products, no division) ----------------------------
+    __eq__ = _relation("__eq__")
+    __lt__ = _relation("__lt__")
+    __le__ = _relation("__le__")
+    __gt__ = _relation("__gt__")
+    __ge__ = _relation("__ge__")
+    __hash__ = Fraction.__hash__
 
-    def _diff_sign_num(self, o):
-        return self._num * o._den - o._num * self._den
-
-    def __eq__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return self._num == o._num and self._den == o._den
-
-    def __hash__(self):
-        return hash(self._num) if self._den == 1 else hash((self._num, self._den))
-
-    def __lt__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return self._diff_sign_num(o) < 0
-
-    def __le__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return self._diff_sign_num(o) <= 0
-
-    def __gt__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return self._diff_sign_num(o) > 0
-
-    def __ge__(self, other):
-        o = self._coerce(other)
-        if o is None:
-            return NotImplemented
-        return self._diff_sign_num(o) >= 0
+    def __reduce__(self):
+        return (Rational, (self.numerator, self.denominator))
 
     def __repr__(self):
-        return f"Rational({self._num}, {self._den})"
+        return f"Rational({self.numerator}, {self.denominator})"
 
     def __str__(self):
-        return str(self._num) if self._den == 1 else f"{self._num}/{self._den}"
+        return str(self.numerator) if self.denominator == 1 else f"{self.numerator}/{self.denominator}"
 
 
 def compare_rational(a, b):
@@ -236,4 +210,4 @@ def compare_rational(a, b):
     b = Rational._coerce(b)
     if a is None or b is None:
         raise StrictTypeError("compare_rational expects Rational or int")
-    return _ordering(a._diff_sign_num(b))
+    return ordering_of((a > b) - (a < b))
