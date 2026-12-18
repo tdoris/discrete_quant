@@ -150,5 +150,30 @@ class GramAccumulatorAndGram(unittest.TestCase):
             GramAccumulator.from_gram(Gram.of([[F(1, 3), 1]]))
 
 
+class Serialisation(unittest.TestCase):
+    """The finance accumulators travel as canonical bytes through Gram."""
+
+    def test_moments_and_accumulator_round_trip(self):
+        from discrete_quant.dcm import codec
+        xs, ys = pairs(7, lo=-500, hi=500)
+        schema = pair_schema(10 ** 4, 10 ** 6, names=("spy", "qqq"), unit="return")
+        for m in (Moments.from_pairs(xs, ys), Moments.from_pairs(xs, ys, schema)):
+            data = codec.dumps(m.to_gram())
+            self.assertEqual(Moments.from_gram(codec.loads(data)), m)
+            self.assertEqual(codec.dumps(Moments.from_gram(codec.loads(data)).to_gram()), data)
+        a, b = Moments.from_pairs(xs[:20], ys[:20], schema), Moments.from_pairs(xs[20:], ys[20:], schema)
+        merged = codec.loads(codec.dumps(a.to_gram())) + codec.loads(codec.dumps(b.to_gram()))
+        self.assertEqual(Moments.from_gram(merged), Moments.from_pairs(xs, ys, schema))
+        with self.assertRaises(SchemaError):
+            codec.loads(codec.dumps(a.to_gram())) + codec.loads(codec.dumps(Moments.from_pairs(xs, ys).to_gram()))
+        rows = [[x, y, x - y] for x, y in zip(xs, ys)]
+        acc = GramAccumulator.from_rows(rows)
+        self.assertEqual(GramAccumulator.from_gram(codec.loads(codec.dumps(acc.to_gram()))), acc)
+        tampered = Moments.from_pairs(xs, ys)
+        tampered.qx = -1
+        with self.assertRaises(codec.CodecError):
+            codec.loads(codec.dumps(tampered.to_gram()))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,7 +82,7 @@ class QuadraticProblem:
     y_sum: Fraction = None           # sum of the response, when known
     schema: Schema = None
     intercept: bool = field(default=False)
-    evidence: PsdEvidence = PsdEvidence.NONE
+    evidence: PsdEvidence = field(default=PsdEvidence.NONE, compare=False)   # not part of equality
 
     def __post_init__(self):
         if not isinstance(self.evidence, PsdEvidence):

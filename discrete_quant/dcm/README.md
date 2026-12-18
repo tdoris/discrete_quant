@@ -49,9 +49,10 @@ A module imports only from the layers below it.
 | L4 | `dcm.optimise` | `lp` (exact simplex with dual, Farkas and ray certificates), `search` (integer programmes, knapsack, branch and bound, constraint problems), `qp` (equality-constrained quadratic programmes) |
 | L4 | `dcm.geometry` | `predicates` (orientation, in-circle, intersection, hull, point location), `complex` (simplicial homology with torsion) |
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
+| L6 | `dcm.codec` | Canonical bytes for schemas, `Gram`, `QuadraticProblem`, linear systems and certificates; validated loading |
 | L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 10,500 lines of source and 3,800 lines of tests (251 tests; the integer-native `Gram` is also tested from the finance package).
+The package has about 10,500 lines of source and 4,100 lines of tests (263 tests; the integer-native `Gram` is also tested from the finance package).
 
 ## The five contracts
 
@@ -183,6 +184,44 @@ lasso.verify()          # the optimality conditions, checked again
   unless `penalise_intercept=False`.
 - `linear.ols(xs, ys)` compiles and delegates here. The functions that take
   `G` and `h` directly are unchanged.
+
+## Serialisation
+
+`dcm.codec` writes a compiled object as canonical bytes and reads it back,
+validated, without the observations it came from.
+
+```python
+from discrete_quant.dcm import codec
+
+data = codec.dumps(gram)                 # bytes; equal objects give equal bytes
+codec.digest(gram)                       # SHA-256 of those bytes
+back = codec.loads(data)                 # checked on the way in; evidence VERIFIED
+back + other                             # merges like any Gram, if the schemas are equal
+
+claim = codec.Claim(LinearSystem(a, h), dcm.solve(a, h))
+codec.loads(codec.dumps(claim))          # the certificate is verified against its problem
+```
+
+- **Kinds:** `Schema`, `Gram`, `QuadraticProblem`, `LinearSystem`,
+  `SymmetricMatrix`, the certificates `Unique`, `AffineFamily`, `Inconsistent`,
+  `IntegerSolution` and `PsdResult`, and `Claim` (a problem with its certificate).
+- **Numbers are strings.** An integer is its decimal digits and a rational is
+  `n/d` in lowest terms, so no JSON reader can round a large value. JSON numbers
+  appear only for structure, such as the format version.
+- **One encoding per object.** Keys are sorted, there is no whitespace, a
+  symmetric matrix is written as its upper triangle, and an int and an equal
+  `Fraction` give the same bytes. `loads` accepts only that form: it re-encodes
+  what it read and compares.
+- **Nothing is believed beyond the numbers.** Evidence is not written. A `Gram`
+  or `QuadraticProblem` is checked on load and a `Claim` is run through
+  `certify.verify`; `verify=False` skips that and returns the object with no
+  evidence. A certificate loaded on its own is data until it is verified against
+  a problem.
+- **Versions.** The envelope carries a format version. A reader refuses versions
+  it does not know, and reads older ones through the functions registered in
+  `codec.MIGRATIONS`. `dumps` writes the current version only.
+- The finance accumulators are written through `to_gram()` and read back with
+  `from_gram()`.
 
 ## Number systems
 
@@ -333,6 +372,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_transform.py` | Affine maps of a `Gram` against recompiled rows: rectangular, rank-deficient, composed, centred; fitting in a new feature space |
 | `test_quadratic.py` | Compiled problems against raw-data objectives and the solvers: OLS, ridge, lasso, elastic net, best subset, lattice; rank deficiency, intercepts, metadata |
 | `test_evidence.py` | Evidence of definiteness: trusted constructors, propagation, invalidation, untrusted inputs, resource limits; the integer-solution certificate |
+| `test_codec.py` | Canonical bytes: exact round trips, one encoding per object, malformed and non-canonical input, claims verified on load, versions |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
 
