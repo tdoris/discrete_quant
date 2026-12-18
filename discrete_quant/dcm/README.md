@@ -51,7 +51,7 @@ A module imports only from the layers below it.
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 9,400 lines of source and 3,200 lines of tests (217 tests).
+The package has about 9,400 lines of source and 3,300 lines of tests (226 tests).
 
 ## The five contracts
 
@@ -116,6 +116,31 @@ bp.to_dict(); bp.digest()                          # plain record, stable identi
   domain a rescale must multiply by whole numbers.
 - A schema says what the columns mean. It does not say which observations were
   compiled, so it cannot detect two overlapping datasets.
+
+## Transformations
+
+If each observation is replaced by an affine image of itself, the new statistics
+follow from the old ones: `Z' = Z B` gives `Z'ᵗZ' = Bᵗ (ZᵗZ) B`. `Gram.transform`
+applies any such map without reading an observation again.
+
+```python
+g = Gram.of(rows, schema)                      # fields a, b, c, y; compiled once
+feats = g.transform(
+    [{"a": 1, "b": -1}, {"a": 1, "b": 1, "c": 1}, {"y": 1}],   # spread, level, and y kept
+    offsets=[0, -3, 0],
+    fields=[Field("spread", "u", 100), Field("level", "u", 100), schema.fields[3]])
+feats.regression("y", ["spread", "level"])     # equal to the fit on the transformed rows
+feats.centre(["spread", "level"])              # means subtracted; same slopes
+```
+
+- `select` and `rescale` are special cases. The map may be rectangular or
+  rank-deficient; the result is positive semidefinite because it is a congruence.
+- The column of ones is always kept and is not a measured column. A response is
+  an ordinary column: include it in the map to keep it.
+- With a schema the caller names the new fields. `centre` records its shift in the
+  encoding label, so blocks centred on different means do not merge.
+- Only affine maps are available. The statistics of `x²` or `log x` are not
+  functions of a `Gram`.
 
 ## Number systems
 
@@ -233,6 +258,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_geometry_dynamics.py` | Predicates, homology of standard complexes, orbits, decision processes |
 | `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
 | `test_schema.py` | Schemas: refused combinations, exact `select` and `rescale`, schema carried through fits, pickles and dict records |
+| `test_transform.py` | Affine maps of a `Gram` against recompiled rows: rectangular, rank-deficient, composed, centred; fitting in a new feature space |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
 

@@ -34,6 +34,26 @@ none; ``declare`` attaches one. ``select`` and ``rescale`` are the exact
 conversions between schemas, and columns can be named wherever an index is
 accepted.
 
+Transformation. If every observation z is replaced by the affine image
+z' = A z + c, the statistics of the new observations follow from the old
+ones alone: with Z the data matrix including its column of ones, the map is
+a matrix B with Z' = Z B, and Z'^t Z' = B^t (Z^t Z) B. ``transform`` applies
+any such map: a selection, a permutation, a rescaling, differences and
+sums of columns, a rectangular or rank-deficient map. ``centre`` is the
+case c = -mean. No observation is read again, and the result is positive
+semidefinite whenever the source is, because it is a congruence.
+
+  * The column of ones is not a measured column. It is always kept, which
+    is what makes offsets possible, and it cannot be selected or mapped.
+  * A response is a column like any other. To fit in the new feature
+    space, include it in the map (``{"y": 1}``) beside the new features.
+  * Only affine maps are available. The statistics of x^2, log x or
+    max(x, 0) are not functions of these statistics.
+  * Two transformed objects describe one dataset only if the same map was
+    applied to both. With a schema, ``transform`` takes the fields of the
+    new columns from the caller, and ``centre`` records the shift in the
+    encoding label, so blocks centred on different means do not merge.
+
 A correlation is C / sqrt(A B), which is generally irrational. It is kept
 as the exact triple (C, A, B) in ``Correlation``; thresholds and
 comparisons between two correlations are decided with integer arithmetic,
@@ -45,7 +65,7 @@ from fractions import Fraction
 from ..core import DimensionError, DomainError, Ordering, Q, StrictTypeError, is_int, ordering_of
 from ..operators import linalg
 from ..scalar.algebraic import Algebraic
-from .schema import INTEGER, Schema, SchemaError, require_same
+from .schema import INTEGER, RATIONAL, Field, Schema, SchemaError, require_same
 
 INTERCEPT = "(intercept)"
 
@@ -229,6 +249,80 @@ class Gram:
         out.sums = [f[i] * v for i, v in enumerate(self.sums)]
         out.cross = [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)]
         return out
+
+    def transform(self, columns, offsets=None, fields=None):
+        """The statistics of affinely transformed observations.
+
+        ``columns`` lists the new columns. Each is a mapping from an
+        existing column (index or field name) to its coefficient, or a
+        sequence of k coefficients. ``offsets`` gives one constant per new
+        column (default 0), so new column j of an observation x is
+        sum_i columns[j][i] * x[i] + offsets[j].
+
+        With a schema, ``fields`` is required: the ``Field`` (or name) of
+        each new column, which only the caller can know. The encoding,
+        missing-data policy and population are kept. The domain stays
+        integer if it was and every coefficient and offset is an integer,
+        and is rational otherwise."""
+        maps = []
+        for spec in columns:
+            if isinstance(spec, dict):
+                vec = [Fraction(0)] * self.k
+                for key, coeff in spec.items():
+                    vec[self._col(key)] += Q(coeff)
+            else:
+                vec = [Q(c) for c in spec]
+                if len(vec) != self.k:
+                    raise DimensionError("a column map needs one coefficient per existing column")
+            maps.append(vec)
+        m = len(maps)
+        if m == 0:
+            raise DimensionError("no columns in the map")
+        shift = [Fraction(0)] * m if offsets is None else [Q(c) for c in offsets]
+        if len(shift) != m:
+            raise DimensionError("one offset per new column is required")
+        if self.schema is None:
+            if fields is not None:
+                raise SchemaError("statistics without a schema cannot be given fields; declare one first")
+            out = Gram(m)
+        else:
+            if fields is None:
+                raise SchemaError("the new columns need fields: pass fields=[...]")
+            fields = tuple(Field(f) if isinstance(f, str) else f for f in fields)
+            if len(fields) != m:
+                raise DimensionError("one field per new column is required")
+            whole = all(c.denominator == 1 for vec in maps for c in vec) \
+                and all(c.denominator == 1 for c in shift)
+            domain = INTEGER if self.schema.domain == INTEGER and whole else RATIONAL
+            out = Gram(Schema(fields, domain, self.schema.encoding, self.schema.missing,
+                              self.schema.population))
+        n = self.n
+        u = linalg.matvec(maps, self.sums)                               # A s
+        core = linalg.matmul(linalg.matmul(maps, self.cross), linalg.transpose(maps))
+        out.n = n
+        out.sums = [u[j] + n * shift[j] for j in range(m)]
+        out.cross = [[core[j][l] + u[j] * shift[l] + shift[j] * u[l] + n * shift[j] * shift[l]
+                      for l in range(m)] for j in range(m)]
+        return out
+
+    def centre(self, columns=None):
+        """The statistics with the mean subtracted from each of ``columns``
+        (default: all). Needs at least one observation. With a schema the
+        shift is appended to the encoding label, because centred statistics
+        add up only with statistics shifted by the same amounts."""
+        self._need(1)
+        chosen = set(range(self.k) if columns is None else (self._col(c) for c in columns))
+        shift = [-self.sums[i] / self.n if i in chosen else Fraction(0) for i in range(self.k)]
+        identity = [[Fraction(int(i == j)) for i in range(self.k)] for j in range(self.k)]
+        if self.schema is None:
+            return self.transform(identity, shift)
+        out = self.transform(identity, shift, self.schema.fields)
+        note = ",".join(f"{self.schema.names[i]}={shift[i]}" for i in sorted(chosen))
+        label = f"{self.schema.encoding};shift({note})" if self.schema.encoding else f"shift({note})"
+        moved = Gram(Schema(out.schema.fields, out.schema.domain, label, out.schema.missing,
+                            out.schema.population))
+        moved.n, moved.sums, moved.cross = out.n, out.sums, out.cross
+        return moved
 
     def as_rational(self):
         """The same statistics with the domain declared rational."""
