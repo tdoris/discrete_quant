@@ -2,17 +2,19 @@
 finding; each fails on the code as it stood before the fix."""
 
 import os
+import random
 import subprocess
 import sys
 import unittest
 from fractions import Fraction as F
 
 from discrete_quant.dcm.certify import Invalid, LinearProgram, LinearSystem, SymmetricMatrix, Valid, verify
-from discrete_quant.dcm.core import Budget, DomainError, Ordering, ResourceLimit, StrictTypeError
+from discrete_quant.dcm.core import Budget, DimensionError, DomainError, Ordering, ResourceLimit, StrictTypeError
 from discrete_quant.dcm.information.coding import expected_length, huffman, is_prefix_free
 from discrete_quant.dcm.learn.lasso import lasso
-from discrete_quant.dcm.learn.linear import certify_ridge
+from discrete_quant.dcm.learn.linear import certify_ridge, ols as linear_ols, ridge
 from discrete_quant.dcm.learn.quantised import coordinate_search
+from discrete_quant.dcm.operators import linalg as L
 from discrete_quant.dcm.operators.linalg import AffineFamily, PsdResult, Unique, matmul, solve
 from discrete_quant.dcm.operators.modsolve import solve_dixon, solve_multimodular
 from discrete_quant.dcm.operators.transform import convolve
@@ -320,6 +322,60 @@ class SecondReview(unittest.TestCase):
     def test_certificate_with_prime_two(self):
         r = solve_dixon([[1]], [1], p=2)
         self.assertIsInstance(verify(LinearSystem(((1,),), (1,)), r), Valid)
+
+
+class RidgeCertificatePreconditions(unittest.TestCase):
+    """Issue 1: the residual bound needs G + lam P - mu I symmetric PSD."""
+
+    def test_indefinite_matrix_gets_no_bound(self):
+        # (1/2) beta = 0 has solution 0; the candidate 1 is at squared distance 1
+        with self.assertRaises(DomainError):
+            certify_ridge([[F(-1, 2)]], [0], 1, [1])
+        with self.assertRaises(DomainError):
+            certify_ridge([[1, 2], [2, 1]], [0, 0], 1, [1, 1])
+
+    def test_nonsymmetric_matrix_gets_no_bound(self):
+        with self.assertRaises(DomainError):
+            certify_ridge([[2, 1], [0, 2]], [0, 0], 1, [1, 1])
+        with self.assertRaises(DomainError):
+            certify_ridge([[2, 1], [0, 2]], [0, 0], 1, [1, 1], mu=F(1, 2))
+
+    def test_supplied_bound_is_checked_not_trusted(self):
+        g = [[2, 0], [0, 3]]
+        for mu in (0, -1, 4, F(31, 10)):
+            with self.assertRaises(DomainError):
+                certify_ridge(g, [1, 1], 1, [1, 1], mu=mu)          # eigenvalues are 3 and 4
+        self.assertEqual(certify_ridge(g, [1, 1], 1, [1, 1], mu=3).eigenvalue_bound, 3)
+        with self.assertRaises(DomainError):
+            certify_ridge([[-1, 0], [0, 2]], [0, 0], 1, [1, 1], mu=F(1, 2))
+
+    def test_partial_penalty_cannot_use_lam(self):
+        g = [[F(1, 100), 0], [0, 5]]                # lam = 1 is not a bound: A = diag(1/100, 6)
+        pen = [False, True]
+        with self.assertRaises(DomainError):
+            certify_ridge(g, [0, 0], 1, [1, 0], pen)
+        with self.assertRaises(DomainError):
+            certify_ridge(g, [0, 0], 1, [1, 0], pen, mu=1)
+        cert = certify_ridge(g, [0, 0], 1, [1, 0], pen, mu=F(1, 100))
+        self.assertLessEqual(1, cert.error_bound_squared)            # true squared error is 1
+        with self.assertRaises(DomainError):                         # singular in the free direction
+            certify_ridge([[0, 0], [0, 5]], [0, 0], 1, [1, 0], pen, mu=F(1, 100))
+
+    def test_bound_holds_on_random_gram_matrices(self):
+        rng = random.Random(11)
+        for _ in range(30):
+            n = rng.randint(1, 4)
+            x = [[rng.randint(-5, 5) for _ in range(n)] for _ in range(rng.randint(1, 6))]
+            g = L.matmul(L.transpose(x), x)                           # PSD, often singular
+            h = [rng.randint(-9, 9) for _ in range(n)]
+            lam = F(rng.randint(1, 20), rng.randint(1, 7))
+            exact = ridge(g, h, lam).solution
+            cand = [v + F(rng.randint(-3, 3), 7) for v in exact]
+            cert = certify_ridge(g, h, lam, cand)
+            self.assertEqual(cert.eigenvalue_bound, lam)
+            self.assertLessEqual(sum((a - b) ** 2 for a, b in zip(cand, exact)),
+                                 cert.error_bound_squared)
+            self.assertEqual(cert.exact, cand == list(exact))
 
 
 if __name__ == "__main__":
