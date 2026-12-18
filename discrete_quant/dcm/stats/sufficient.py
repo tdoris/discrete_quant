@@ -5,6 +5,18 @@ a fixed set of columns: the matrix Z^t Z of the data matrix with a leading
 column of ones. For disjoint datasets it adds. Means, variances,
 covariances and least-squares fits are rational functions of it.
 
+Arithmetic. The count, sums and cross-products are held as Python ints for
+as long as every observation is an integer, and accumulation then does no
+rational arithmetic at all. A column value that is not an integer promotes
+the entries it touches to ``Fraction``; nothing else changes, since an int
+and a Fraction of the same value are equal and combine exactly. Entries of
+``sums`` and ``cross`` are therefore ints or Fractions, and read-outs
+(``mean``, ``covariance``, ``matrix``, fits) return Fractions. Python ints
+have arbitrary precision, so there is no overflow and no bound to declare:
+``bits`` reports the widest integer held, for sizing a fixed-width port.
+With a schema the scale of each column is the schema's; without one the
+stored integers carry no scale.
+
 Removal. The statistics of a dataset are those of a superset minus those of
 the rest, so a contribution that is known to be present can be taken out
 again: ``a - b``, or ``add(row, weight=-1)`` for a rolling window. That the
@@ -61,6 +73,7 @@ and an algebraic value is available on request.
 """
 
 from fractions import Fraction
+from operator import mul
 
 from ..core import DimensionError, DomainError, Ordering, Q, StrictTypeError, is_int, ordering_of
 from ..operators import linalg
@@ -68,6 +81,20 @@ from ..scalar.algebraic import Algebraic
 from .schema import INTEGER, RATIONAL, Field, Schema, SchemaError, require_same
 
 INTERCEPT = "(intercept)"
+
+
+def _exact(x):
+    """An exact number for accumulation: an int stays an int, anything else
+    goes through ``Q`` and comes back as an int when it is integral."""
+    if type(x) is int:
+        return x
+    v = Q(x)
+    return v.numerator if v.denominator == 1 else v
+
+
+def _narrow(v):
+    """The int equal to an integral Fraction; other values unchanged."""
+    return v.numerator if type(v) is not int and v.denominator == 1 else v
 
 
 class Gram:
@@ -84,18 +111,46 @@ class Gram:
             self.schema, k = None, columns
         self.k = k
         self.n = 0
-        self.sums = [Fraction(0)] * k
-        self.cross = [[Fraction(0)] * k for _ in range(k)]
+        self.sums = [0] * k
+        self.cross = [[0] * k for _ in range(k)]
 
     @classmethod
     def of(cls, rows, schema=None):
-        rows = list(rows)
+        """The statistics of a block of rows. Integer rows are accumulated
+        column by column in integer arithmetic; a block containing any
+        other value is added row by row."""
+        rows = [tuple(r) for r in rows]
         if not rows:
             raise DimensionError("no rows")
         g = cls(len(rows[0]) if schema is None else schema)
-        for r in rows:
-            g.add(r)
+        k = g.k
+        if any(len(r) != k for r in rows):
+            raise DimensionError("row has the wrong number of columns")
+        cols = list(zip(*rows))
+        if all(set(map(type, c)) == {int} for c in cols):
+            g.n = len(rows)
+            g.sums = [sum(c) for c in cols]
+            for i in range(k):
+                for j in range(i, k):
+                    g.cross[i][j] = g.cross[j][i] = sum(map(mul, cols[i], cols[j]))
+        else:
+            for r in rows:
+                g.add(r)
         return g
+
+    def _set(self, n, sums, cross):
+        """Install computed statistics, with integral values held as ints."""
+        self.n = n
+        self.sums = [_narrow(v) for v in sums]
+        self.cross = [[_narrow(v) for v in r] for r in cross]
+        return self
+
+    def bits(self):
+        """The bit length of the widest integer held: the count, and the
+        numerators and denominators of the sums and cross-products."""
+        values = [self.n] + list(self.sums) + [v for r in self.cross for v in r]
+        return max(max(abs(v.numerator).bit_length(),
+                       v.denominator.bit_length() if v.denominator != 1 else 0) for v in values)
 
     def __setstate__(self, state):
         """Also loads a pickle written before the schema slot existed."""
@@ -113,13 +168,20 @@ class Gram:
         an observation the caller knows to be present; see the module
         documentation for what is and is not checked. A refused removal
         leaves the statistics unchanged."""
-        row = [Q(x) for x in row]
+        row = list(row)
+        integers = True
+        for x in row:
+            if type(x) is not int:
+                integers = False
+                break
+        if not integers:
+            row = [_exact(x) for x in row]
+            integers = all(type(x) is int for x in row)
         if len(row) != self.k:
             raise DimensionError("row has the wrong number of columns")
         if not is_int(weight):
             raise StrictTypeError("an observation weight must be an int")
-        if self.schema is not None and self.schema.domain == INTEGER \
-                and any(x.denominator != 1 for x in row):
+        if not integers and self.schema is not None and self.schema.domain == INTEGER:
             raise SchemaError("the schema declares integer columns")
         if weight < 0:
             n = self.n + weight
@@ -151,11 +213,9 @@ class Gram:
         """Statistics of the union of two disjoint datasets with the same
         schema. ``SchemaError`` if the schemas differ."""
         self._same(other)
-        out = self._like()
-        out.n = self.n + other.n
-        out.sums = [a + b for a, b in zip(self.sums, other.sums)]
-        out.cross = [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)]
-        return out
+        return self._like()._set(
+            self.n + other.n, [a + b for a, b in zip(self.sums, other.sums)],
+            [[a + b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)])
 
     def __sub__(self, other):
         """Remove a sub-dataset the caller knows to be contained in this
@@ -165,10 +225,9 @@ class Gram:
         self._same(other)
         if other.n > self.n:
             raise DomainError("cannot remove more observations than are held")
-        out = self._like()
-        out.n = self.n - other.n
-        out.sums = [a - b for a, b in zip(self.sums, other.sums)]
-        out.cross = [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)]
+        out = self._like()._set(
+            self.n - other.n, [a - b for a, b in zip(self.sums, other.sums)],
+            [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)])
         try:
             out.check()
         except DomainError as exc:
@@ -244,11 +303,9 @@ class Gram:
         if self.schema is None:
             raise SchemaError("statistics without a schema have no scales; declare one first")
         schema, f = self.schema.rescale(scales)
-        out = Gram(schema)
-        out.n = self.n
-        out.sums = [f[i] * v for i, v in enumerate(self.sums)]
-        out.cross = [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)]
-        return out
+        return Gram(schema)._set(
+            self.n, [f[i] * v for i, v in enumerate(self.sums)],
+            [[f[i] * f[j] * v for j, v in enumerate(r)] for i, r in enumerate(self.cross)])
 
     def transform(self, columns, offsets=None, fields=None):
         """The statistics of affinely transformed observations.
@@ -299,11 +356,10 @@ class Gram:
         n = self.n
         u = linalg.matvec(maps, self.sums)                               # A s
         core = linalg.matmul(linalg.matmul(maps, self.cross), linalg.transpose(maps))
-        out.n = n
-        out.sums = [u[j] + n * shift[j] for j in range(m)]
-        out.cross = [[core[j][l] + u[j] * shift[l] + shift[j] * u[l] + n * shift[j] * shift[l]
-                      for l in range(m)] for j in range(m)]
-        return out
+        return out._set(
+            n, [u[j] + n * shift[j] for j in range(m)],
+            [[core[j][l] + u[j] * shift[l] + shift[j] * u[l] + n * shift[j] * shift[l]
+              for l in range(m)] for j in range(m)])
 
     def centre(self, columns=None):
         """The statistics with the mean subtracted from each of ``columns``
@@ -312,7 +368,8 @@ class Gram:
         add up only with statistics shifted by the same amounts."""
         self._need(1)
         chosen = set(range(self.k) if columns is None else (self._col(c) for c in columns))
-        shift = [-self.sums[i] / self.n if i in chosen else Fraction(0) for i in range(self.k)]
+        shift = [Fraction(-self.sums[i]) / self.n if i in chosen else Fraction(0)
+                 for i in range(self.k)]
         identity = [[Fraction(int(i == j)) for i in range(self.k)] for j in range(self.k)]
         if self.schema is None:
             return self.transform(identity, shift)
@@ -334,8 +391,9 @@ class Gram:
 
     def matrix(self):
         """The full (k+1) x (k+1) matrix Z^t Z, ones column first."""
-        top = [Fraction(self.n)] + list(self.sums)
-        return [top] + [[self.sums[i]] + list(self.cross[i]) for i in range(self.k)]
+        top = [Fraction(self.n)] + [Fraction(v) for v in self.sums]
+        return [top] + [[Fraction(self.sums[i])] + [Fraction(v) for v in self.cross[i]]
+                        for i in range(self.k)]
 
     def _need(self, n):
         if self.n < n:
@@ -358,7 +416,7 @@ class Gram:
     def mean(self, i):
         i = self._col(i)
         self._need(1)
-        return self.sums[i] / self.n
+        return Fraction(self.sums[i]) / self.n
 
     def scatter(self, i, j):
         """n * sum(x y) - sum(x) sum(y): n squared times the covariance."""
@@ -367,7 +425,7 @@ class Gram:
 
     def covariance(self, i, j, sample=False):
         self._need(2 if sample else 1)
-        return self.scatter(i, j) / (self.n * (self.n - 1 if sample else self.n))
+        return Fraction(self.scatter(i, j)) / (self.n * (self.n - 1 if sample else self.n))
 
     def variance(self, i, sample=False):
         return self.covariance(i, i, sample)
@@ -399,7 +457,7 @@ class Gram:
             raise DomainError("normal equations are inconsistent")  # cannot happen for a Gram matrix
         beta = res.solution if isinstance(res, linalg.Unique) else res.particular
         rss = z[y + 1][y + 1] - linalg.dot(beta, h)
-        tss = z[y + 1][y + 1] - (self.sums[y] ** 2 / self.n if intercept else 0)
+        tss = z[y + 1][y + 1] - (Fraction(self.sums[y]) ** 2 / self.n if intercept else 0)
         label = (lambda i: i) if self.schema is None else (lambda i: self.schema.names[i])
         terms = ((INTERCEPT,) if intercept else ()) + tuple(label(i) for i in xs)
         return Fit(tuple(beta), isinstance(res, linalg.Unique), rss, tss, res,

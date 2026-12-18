@@ -32,13 +32,20 @@ missing-data policy and the population. With a schema:
 
 Without a schema an accumulator behaves as before: the caller passes
 ``scale`` at read-out and is responsible for what is merged.
+
+``Moments`` is the two-column, integer-only case of the foundation's
+``dcm.stats.sufficient.Gram``, kept as its own class because six integer
+additions per observation are the hot path of the studies and the native
+kernels fill these fields directly. The two hold the same numbers:
+``to_gram`` and ``from_gram`` convert exactly, with the schema, and the
+tests check that merging, removal and every read-out agree.
 """
 
 from collections import deque
 from typing import NamedTuple
 
 from ..dcm.stats.schema import INTEGER, Field, Schema, SchemaError, require_same
-from ..dcm.stats.sufficient import Correlation
+from ..dcm.stats.sufficient import Correlation, Gram
 from .errors import ScaleMismatchError, StrictTypeError, UndefinedError
 from .radical import RadicalRatio
 from .rational import Rational
@@ -118,6 +125,30 @@ class Moments:
     def copy(self):
         m = Moments(self.schema)
         m.merge(self)
+        return m
+
+    # -- the foundation's form ------------------------------------------------
+
+    def to_gram(self):
+        """The same statistics as a two-column foundation ``Gram``, with
+        the schema if there is one."""
+        n, sx, sy, qx, qy, qxy = self._state()
+        g = Gram(self._declared() and self.schema or 2)
+        g.n, g.sums, g.cross = n, [sx, sy], [[qx, qxy], [qxy, qy]]
+        return g
+
+    @classmethod
+    def from_gram(cls, gram, x=0, y=1):
+        """The moments of two distinct columns (indices or field names) of
+        a foundation ``Gram`` whose statistics for them are integers."""
+        if not isinstance(gram, Gram):
+            raise StrictTypeError("from_gram expects a dcm Gram")
+        pair = gram.select([x, y])
+        values = [pair.n, *pair.sums, pair.cross[0][0], pair.cross[1][1], pair.cross[0][1]]
+        if any(v.denominator != 1 for v in values):
+            raise StrictTypeError("the statistics of these columns are not integers")
+        m = cls(pair.schema)
+        m.n, m.sx, m.sy, m.qx, m.qy, m.qxy = (int(v) for v in values)
         return m
 
     # -- schema ---------------------------------------------------------------

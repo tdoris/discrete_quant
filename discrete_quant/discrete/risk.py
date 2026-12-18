@@ -30,6 +30,7 @@ from typing import NamedTuple
 from ..dcm.core import ordering_of
 from ..dcm.operators import linalg
 from ..dcm.stats.schema import Schema, require_same
+from ..dcm.stats.sufficient import Gram
 from .errors import ScaleMismatchError, StrictTypeError, UndefinedError
 from .moments import Moments, integer_schema
 from .radical import RadicalRatio
@@ -146,6 +147,28 @@ class GramAccumulator:
         """Also loads a pickle written before accumulators had a schema."""
         self.schema = None
         self.__dict__.update(state)
+
+    def to_gram(self):
+        """The same statistics as a foundation ``Gram``, with the schema if
+        there is one."""
+        self.K()                                  # checks that the state is integer
+        g = Gram(integer_schema(self.schema) or self.m)
+        g.n, g.sums, g.cross = self.n, list(self.s), [list(row) for row in self.q]
+        return g
+
+    @classmethod
+    def from_gram(cls, gram):
+        """From a foundation ``Gram`` whose statistics are integers."""
+        if not isinstance(gram, Gram):
+            raise StrictTypeError("from_gram expects a dcm Gram")
+        values = [gram.n, *gram.sums, *(v for row in gram.cross for v in row)]
+        if any(v.denominator != 1 for v in values):
+            raise StrictTypeError("the statistics are not integers")
+        acc = cls(gram.schema or gram.k)
+        acc.n = gram.n
+        acc.s = [int(v) for v in gram.sums]
+        acc.q = [[int(v) for v in row] for row in gram.cross]
+        return acc
 
     def _scales(self, scales):
         """Per-instrument scales for a read-out: the declared ones, which

@@ -51,7 +51,7 @@ A module imports only from the layers below it.
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 10,500 lines of source and 3,600 lines of tests (238 tests).
+The package has about 10,500 lines of source and 3,600 lines of tests (238 tests; the integer-native `Gram` is also tested from the finance package).
 
 ## The five contracts
 
@@ -116,6 +116,10 @@ bp.to_dict(); bp.digest()                          # plain record, stable identi
   domain a rescale must multiply by whole numbers.
 - A schema says what the columns mean. It does not say which observations were
   compiled, so it cannot detect two overlapping datasets.
+- A `Gram` holds Python ints while every observation is an integer and does no
+  rational arithmetic until a non-integer value arrives. There is no overflow:
+  Python ints are unbounded, and `Gram.bits()` reports the widest integer held.
+  `Gram.of` accumulates an integer block column by column.
 
 ## Transformations
 

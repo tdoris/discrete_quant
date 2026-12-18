@@ -24,9 +24,36 @@ It is built on the foundation package `dcm` (`../dcm/README.md`):
 | `correlation_above`, `compare_correlation(s)` | `stats.sufficient.Correlation` |
 | `mutual_information_exp`, `compare_mutual_information` | `information.entropy` |
 
-The integer accumulators (`Moments`, `GramAccumulator`, `CountTable`,
-`TransitionCounts`), `RadicalRatio`, money, ladders, clocks and path statistics
-are specific to this package.
+`Moments` and `GramAccumulator` are the integer-only, fixed-shape cases of the
+foundation's `Gram`. They stay separate classes because their per-observation
+update is the hot path of the studies and the native kernels fill their fields
+directly, but they hold the same numbers: `to_gram()` and `from_gram()` convert
+exactly in both directions, with the schema, and
+`tests/test_gram_unification.py` checks that merges, removals and read-outs
+agree.
+
+Accumulating 30,000 integer pairs (median of 5 runs, Python 3.12.7, one machine;
+`python -m discrete_quant.discrete.bench_accumulators` prints the full grid):
+
+| Implementation | Time |
+|---|---|
+| `Gram.add`, before it held integers natively | 376 ms |
+| `Gram.add`, row by row | 37 ms |
+| `GramAccumulator`, row by row | 42 ms |
+| `Moments.from_pairs` | 18 ms |
+| `Gram.of`, a whole block | 9 ms |
+| Native kernel (int64 inputs, 128-bit checked) | 6 ms |
+
+- Row by row, the specialised `Moments` is about twice as fast as `Gram`; for a
+  whole block `Gram.of` is faster than either, because it sums columns in C.
+- `Gram.of` holds the block in memory (2.5 MiB here); row-by-row accumulation
+  needs about 1 KiB.
+- Widths: 16-bit inputs give 44-bit sums of squares at this size, 64-bit inputs
+  140 bits, 256-bit inputs 524 bits. The native kernel takes int64 inputs only (the benchmark uses it up to 62-bit
+  values); the Python paths have no limit.
+
+The other integer accumulators (`CountTable`, `TransitionCounts`), `RadicalRatio`,
+money, ladders, clocks and path statistics are specific to this package.
 
 | Module | Contents | Reference |
 |---|---|---|
@@ -36,6 +63,7 @@ are specific to this package.
 | `ladder.py` | `Ladder`, `TickState`, `encode_price`, `decode_price`, tick and monetary distance | §2 |
 | `returns.py` | `gross_return`, `net_return`, `ScaledInt`, `quantise_return`, `log_bin`, `log_state` | §3 |
 | `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds`, `pair_schema` | §4, §13 |
+| `bench_accumulators.py` | Time, peak memory and integer width of accumulating second moments: the foundation's `Gram`, `GramAccumulator`, `Moments` and the native kernel on identical seeded data, each checked equal | §4, §11 |
 | `baselines.py` | Float64 opponents: naive, corrected two-pass, Welford, Chan–Golub–LeVeque pairwise. Outside the strict core. | §4, §11 A1 |
 | `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
 | `realdata.py` | Exact corporate-action-adjusted returns from unadjusted closes, splits and dividends; validation against Bloomberg adjusted closes | §3, §11 |
