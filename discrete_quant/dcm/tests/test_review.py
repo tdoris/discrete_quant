@@ -378,5 +378,62 @@ class RidgeCertificatePreconditions(unittest.TestCase):
             self.assertEqual(cert.exact, cand == list(exact))
 
 
+class GramInvariants(unittest.TestCase):
+    """Issue 2: a difference is returned only if it could describe data."""
+
+    def test_impossible_difference_is_refused(self):
+        with self.assertRaises(DomainError):
+            Gram.of([[1], [1]]) - Gram.of([[0]])          # would have variance -2
+        with self.assertRaises(DomainError):
+            Gram.of([[0], [2]]) - Gram.of([[1]])          # one observation with a variance
+        with self.assertRaises(DomainError):
+            Gram.of([[1, 1]]) - Gram.of([[1, 2]])         # no observations, non-zero sums
+        with self.assertRaises(DomainError):
+            Gram.of([[1]]) - Gram.of([[1], [1]])          # negative count
+        with self.assertRaises(DimensionError):
+            Gram.of([[1]]) - Gram.of([[1, 2]])
+
+    def test_valid_removals_and_rolling_windows(self):
+        rng = random.Random(5)
+        rows = [[rng.randint(-9, 9) for _ in range(3)] for _ in range(40)]
+        whole = Gram.of(rows)
+        for cut in (1, 7, 20, 39):
+            self.assertEqual(whole - Gram.of(rows[:cut]), Gram.of(rows[cut:]))
+        empty = whole - whole
+        self.assertEqual((empty.n, empty.sums, empty.matrix()[1][1:]), (0, [0, 0, 0], [0, 0, 0]))
+        window = Gram.of(rows[:5])
+        for t in range(5, 40):
+            window.add(rows[t]).add(rows[t - 5], weight=-1)
+            self.assertEqual(window, Gram.of(rows[t - 4:t + 1]))
+            window.check()
+
+    def test_refused_row_removal_changes_nothing(self):
+        for held, row in (([[1, 2]], [3, 4]), ([[1, 2]], [1, 3]), ([[0, 0], [1, 1]], [2, 0])):
+            g, before = Gram.of(held), Gram.of(held)
+            with self.assertRaises(DomainError):
+                g.add(row, weight=-len(held))
+            self.assertEqual(g, before)
+        with self.assertRaises(DomainError):
+            Gram(1).add([0], weight=-1)
+
+    def test_check_states_necessary_conditions_only(self):
+        self.assertIs(Gram(2).check().n, 0)
+        g = Gram.of([[1, 2], [3, 4]])
+        g.cross[0][1] += 1
+        with self.assertRaises(DomainError):
+            g.check()                                      # not symmetric
+        g = Gram.of([[1], [2]])
+        g.n = 1
+        with self.assertRaises(DomainError):
+            g.check()
+        g.n = F(2)
+        with self.assertRaises(DomainError):
+            g.check()
+        # necessary, not sufficient: [1] was never in {[0], [2], [5]}
+        ghost = Gram.of([[0], [2], [5]]) - Gram.of([[1]])
+        self.assertEqual((ghost.n, ghost.sums, ghost.cross), (2, [6], [[28]]))
+        self.assertNotIn(ghost, [Gram.of([a, b]) for a in ([0], [2], [5]) for b in ([0], [2], [5])])
+
+
 if __name__ == "__main__":
     unittest.main()

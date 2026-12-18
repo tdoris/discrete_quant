@@ -2,9 +2,28 @@
 
 ``Gram`` accumulates n, the column sums and the matrix of cross-products of
 a fixed set of columns: the matrix Z^t Z of the data matrix with a leading
-column of ones. For disjoint datasets it adds; a known contribution can be
-subtracted again. Means, variances, covariances and least-squares fits are
-rational functions of it.
+column of ones. For disjoint datasets it adds. Means, variances,
+covariances and least-squares fits are rational functions of it.
+
+Removal. The statistics of a dataset are those of a superset minus those of
+the rest, so a contribution that is known to be present can be taken out
+again: ``a - b``, or ``add(row, weight=-1)`` for a rolling window. That the
+removed observations really were present is a fact about the data which
+the statistics cannot show, and it remains the caller's claim. What is
+checked is necessary, not sufficient:
+
+  * ``Gram.check`` (run by ``a - b``): a non-negative integer count, a
+    symmetric matrix, and Z^t Z positive semidefinite with rank at most
+    the count (so all sums are zero when the count is zero, and a single
+    observation has no variance). Every dataset satisfies these, and a
+    difference that violates one is refused with ``DomainError``.
+  * ``add`` with a negative weight: only the count, the diagonal and the
+    empty case, so that a rolling window stays O(k^2) per step. Call
+    ``check`` to apply the rest.
+
+A difference that passes is the statistics of the intended remainder only
+if the membership claim was true. Removing [1] from the data {[0], [2], [5]}
+passes every check and describes no subset of it.
 
 A correlation is C / sqrt(A B), which is generally irrational. It is kept
 as the exact triple (C, A, B) in ``Correlation``; thresholds and
@@ -41,12 +60,26 @@ class Gram:
         return g
 
     def add(self, row, weight=1):
-        """Add one observation (``weight`` -1 removes it again)."""
+        """Add one observation ``weight`` times. A negative weight removes
+        an observation the caller knows to be present; see the module
+        documentation for what is and is not checked. A refused removal
+        leaves the statistics unchanged."""
         row = [Q(x) for x in row]
         if len(row) != self.k:
             raise DimensionError("row has the wrong number of columns")
         if not is_int(weight):
             raise StrictTypeError("an observation weight must be an int")
+        if weight < 0:
+            n = self.n + weight
+            if n < 0:
+                raise DomainError("cannot remove more observations than are held")
+            if any(self.cross[i][i] + weight * x * x < 0 for i, x in enumerate(row)):
+                raise DomainError("the removed observation is not among those held")
+            if n == 0 and any(
+                    self.sums[i] + weight * x != 0
+                    or any(self.cross[i][j] + weight * x * y != 0 for j, y in enumerate(row))
+                    for i, x in enumerate(row)):
+                raise DomainError("the removed observations are not the ones held")
         self.n += weight
         for i, x in enumerate(row):
             self.sums[i] += weight * x
@@ -71,7 +104,10 @@ class Gram:
         return out
 
     def __sub__(self, other):
-        """Remove a known sub-dataset."""
+        """Remove a sub-dataset the caller knows to be contained in this
+        one. The difference is returned only if it passes ``check``; that
+        is necessary for the claim, and does not prove it (see the module
+        documentation)."""
         self._same(other)
         if other.n > self.n:
             raise DomainError("cannot remove more observations than are held")
@@ -79,9 +115,31 @@ class Gram:
         out.n = self.n - other.n
         out.sums = [a - b for a, b in zip(self.sums, other.sums)]
         out.cross = [[a - b for a, b in zip(r, s)] for r, s in zip(self.cross, other.cross)]
-        if any(out.cross[i][i] < 0 for i in range(self.k)):
-            raise DomainError("the removed statistics are not a sub-dataset of these")
+        try:
+            out.check()
+        except DomainError as exc:
+            raise DomainError(f"the removed statistics are not a sub-dataset of these: {exc}") from None
         return out
+
+    def check(self):
+        """Raise ``DomainError`` unless these could be the statistics of
+        some dataset: the count is a non-negative int, the cross-products
+        are symmetric, and the matrix Z^t Z is positive semidefinite with
+        rank at most the count. These conditions are necessary, not
+        sufficient. Returns self."""
+        if not is_int(self.n) or self.n < 0:
+            raise DomainError("the observation count is not a non-negative int")
+        k = self.k
+        if any(self.cross[i][j] != self.cross[j][i] for i in range(k) for j in range(i)):
+            raise DomainError("the cross-products are not symmetric")
+        if self.n == 0 and (any(self.sums) or any(any(r) for r in self.cross)):
+            raise DomainError("non-zero sums with no observations")
+        decision = linalg.psd_decide(self.matrix())
+        if not decision.is_psd:
+            raise DomainError("the moment matrix is not positive semidefinite")
+        if decision.rank > self.n:
+            raise DomainError("the moment matrix has a higher rank than the observation count allows")
+        return self
 
     def __eq__(self, other):
         return (isinstance(other, Gram) and self.k == other.k and self.n == other.n
