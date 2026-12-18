@@ -475,6 +475,10 @@ grew without bound.
 
 ## Limits
 
+Some of the mathematics behind the `Gram`, the ridge bound and the solution
+certificates is proved in Lean; see [`formal/README.md`](../../formal/README.md)
+for the theorems, how each maps to a contract here, and what is not proved.
+
 - **Speed.** The implementation is pure Python. It is a reference for semantics
   and certificates, not for throughput.
 - **Algebraic numbers of high degree.** Sums and products are built from

@@ -220,6 +220,7 @@ From the measurements in the two package documents:
 | `discrete_quant/dcm/` | Discrete Computational Mathematics: the application-independent foundation (number systems, operators, certificates, probability, statistics, optimisation, learning). Standard library only. | [`dcm/README.md`](discrete_quant/dcm/README.md) |
 | `discrete_quant/discrete/` | The finance package: exact returns, moments, dependence, risk, paths and dynamics on daily and tick data, with experiments. | [`discrete/README.md`](discrete_quant/discrete/README.md), [`discrete/REPORT.md`](discrete_quant/discrete/REPORT.md) |
 | `discrete_quant/discrete/reference/` | The two working papers the code implements. | |
+| `formal/` | Lean 4 proofs of the facts the Gram machinery rests on: additivity, the squared-error identity, congruence, positive semidefiniteness, the ridge error bound and the solution certificates. A specification of the mathematics, not a verified version of the code. | [`formal/README.md`](formal/README.md) |
 
 `discrete` is built on `dcm`: its `Rational` is a strict subclass of the
 foundation's `Fraction`, its errors and orderings are the foundation's, and its
