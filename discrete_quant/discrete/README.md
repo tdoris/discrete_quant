@@ -63,6 +63,8 @@ money, ladders, clocks and path statistics are specific to this package.
 | `ladder.py` | `Ladder`, `TickState`, `encode_price`, `decode_price`, tick and monetary distance | §2 |
 | `returns.py` | `gross_return`, `net_return`, `ScaledInt`, `quantise_return`, `log_bin`, `log_state` | §3 |
 | `moments.py` | `Moments`, `RollingMoments`, `RationalMoments`, `correlation_above`, `compare_correlation(s)`, `moment_bit_bounds`, `pair_schema` | §4, §13 |
+| `backends.py` | The execution backends for accumulation and for ridge and least-squares solves, each marked exact, certified or approximate | §11 |
+| `bench_backends.py` | Reproducible measurements of those backends, with correctness checks; results and findings in [BACKENDS.md](BACKENDS.md) | §11 |
 | `bench_accumulators.py` | Time, peak memory and integer width of accumulating second moments: the foundation's `Gram`, `GramAccumulator`, `Moments` and the native kernel on identical seeded data, each checked equal | §4, §11 |
 | `baselines.py` | Float64 opponents: naive, corrected two-pass, Welford, Chan–Golub–LeVeque pairwise. Outside the strict core. | §4, §11 A1 |
 | `parity.py` | A1 parity harness, synthetic stress scenarios and report | §11 A1 |
