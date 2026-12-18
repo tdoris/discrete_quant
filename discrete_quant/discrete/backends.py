@@ -33,6 +33,25 @@ Solving a ridge or least-squares system (G + lam I) b = h:
 The native kernels and numpy are optional; ``available`` says whether a
 backend can run here. Every exact backend returns the same object as the
 reference, which the tests and the benchmark both check.
+
+Input domains. Every accumulation backend takes a non-empty block of rows
+of one length, and refuses an empty or ragged block with
+``DimensionError`` before doing anything else. Nothing is truncated or
+coerced on the way in:
+
+    reference, block   ints and exact rationals (``Fraction``, decimal
+                       strings), as ``Gram`` accepts them; floats and
+                       bools are refused
+    native             ints only (Python or numpy integers) of any size;
+                       floats, bools and ``Fraction`` values, integral or
+                       not, are refused with ``StrictTypeError``
+    native strict      ints only, each within int64; a wider one raises
+                       ``OverflowError``, as does a sum that overflows
+    float64            ints and floats; approximate by declaration
+
+The native backends are integer-only on purpose. A block with rational
+values goes to ``reference`` or ``block``; there is no silent fallback
+from one input domain to another.
 """
 
 from dataclasses import dataclass
@@ -40,6 +59,7 @@ from enum import Enum
 from fractions import Fraction
 
 from ..dcm.certify import LinearSystem, verify
+from ..dcm.core import DimensionError, StrictTypeError
 from ..dcm.learn import linear
 from ..dcm.learn.quadratic import QuadraticProblem
 from ..dcm.operators import linalg, modsolve
@@ -70,7 +90,50 @@ class Backend:
 # ---- accumulation -----------------------------------------------------------
 
 
+INT64_MIN, INT64_MAX = -(1 << 63), (1 << 63) - 1
+
+
+def _block(rows):
+    """The rows as a non-empty list of tuples of one positive length.
+    Read once, so an iterator is accepted; an empty or ragged block is a
+    ``DimensionError`` here, before any backend can transpose or cast it."""
+    rows = [tuple(r) for r in rows]
+    if not rows:
+        raise DimensionError("no rows")
+    k = len(rows[0])
+    if k == 0:
+        raise DimensionError("rows have no columns")
+    for i, r in enumerate(rows):
+        if len(r) != k:
+            raise DimensionError(f"row {i} has {len(r)} columns, the first has {k}")
+    return rows
+
+
+def _integer_block(rows, int64=False):
+    """``_block`` restricted to integers: Python ints and numpy integers,
+    returned as Python ints. A float, a bool or a ``Fraction`` (even an
+    integral one) is a ``StrictTypeError``: the native kernels would
+    otherwise receive a truncated or coerced value. With ``int64`` a value
+    outside the int64 range is an ``OverflowError``."""
+    out = []
+    for i, r in enumerate(_block(rows)):
+        row = []
+        for v in r:
+            if type(v) is not int:
+                if np is not None and isinstance(v, np.integer):
+                    v = int(v)
+                else:
+                    raise StrictTypeError(f"row {i}: the native backends take integers, got "
+                                          f"{type(v).__name__} {v!r}")
+            if int64 and not INT64_MIN <= v <= INT64_MAX:
+                raise OverflowError(f"row {i}: {v} does not fit in int64")
+            row.append(v)
+        out.append(tuple(row))
+    return out
+
+
 def accumulate_reference(rows):
+    rows = _block(rows)
     g = Gram(len(rows[0]))
     for r in rows:
         g.add(r)
@@ -78,7 +141,7 @@ def accumulate_reference(rows):
 
 
 def accumulate_block(rows):
-    return Gram.of(rows)
+    return Gram.of(_block(rows))
 
 
 def _native_available():
@@ -91,14 +154,19 @@ def _native_available():
 
 def accumulate_native(rows):
     """The native kernel with its fallbacks (``native.auto.gram``). Exact
-    for every input: what does not fit the kernel goes to a wider path."""
+    for every block of integers: what does not fit the kernel goes to a
+    wider path. Integers only; see "Input domains" above."""
+    rows = _integer_block(rows)                  # before anything is transposed
     from .native import auto
-    return auto.gram([list(c) for c in zip(*rows)]).to_gram()
+    return auto.gram([list(c) for c in zip(*rows)]).to_gram()     # rectangular: zip drops nothing
 
 
 def accumulate_native_strict(rows):
     """The 128-bit kernel alone. Raises ``OverflowError`` instead of
-    falling back, which is what shows where its range ends."""
+    falling back, which is what shows where its range ends: for an input
+    outside int64, checked here before the cast, and for a sum that
+    overflows, checked by the kernel. Integers only."""
+    rows = _integer_block(rows, int64=True)      # before anything is cast
     from . import native
     return native.gram(np.array(rows, dtype=np.int64).T.copy()).to_gram()
 
@@ -106,6 +174,7 @@ def accumulate_native_strict(rows):
 def accumulate_float64(rows):
     """(n, sums, cross) as floats. Raises ``OverflowError`` for integers too
     large for a float64."""
+    rows = _block(rows)
     x = np.array(rows, dtype=np.float64)
     return len(rows), x.sum(axis=0), x.T @ x
 

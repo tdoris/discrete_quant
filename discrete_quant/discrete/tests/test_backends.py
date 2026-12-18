@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from fractions import Fraction as F
 
+from discrete_quant.dcm.core import DimensionError, StrictTypeError
 from discrete_quant.dcm.operators import linalg
 from discrete_quant.dcm.stats.sufficient import Gram
 from discrete_quant.discrete import backends as B
@@ -84,6 +85,10 @@ class AccumulationEquivalence(unittest.TestCase):
 
     @unittest.skipUnless(NUMPY, "numpy not installed")
     def test_float_accumulation_is_measured_against_the_exact_result(self):
+        with self.assertRaises(DimensionError):
+            B.accumulate_float64([[1, 2], [3, 4, 5]])
+        with self.assertRaises(DimensionError):
+            B.accumulate_float64([])
         small = bench.integer_rows(100, 3, 16)
         self.assertEqual(B.accumulation_error(B.accumulate_float64(small), Gram.of(small)), 0.0)
         wide = bench.integer_rows(100, 3, 60)            # products need 120 bits; a float has 53
@@ -163,6 +168,85 @@ class SolveEquivalence(unittest.TestCase):
         problem = B.problem_from_rows(bench.design_rows(30, 3, 0, 0))
         with self.assertRaises(Exception):
             problem.certify_ridge(0, [0, 0, 0])
+
+
+class InputDomains(unittest.TestCase):
+    """Issue 23: rows are validated before a backend transposes or casts
+    them. The refusals do not need the native kernels: they happen first."""
+
+    EXACT = (B.accumulate_reference, B.accumulate_block, B.accumulate_native,
+             B.accumulate_native_strict)
+    NATIVE_PATHS = (B.accumulate_native, B.accumulate_native_strict)
+
+    def test_ragged_rows_are_refused_by_every_backend(self):
+        # the example of the issue: zip(*rows) used to drop the 5 silently
+        for rows in ([[1, 2], [3, 4, 5]], [[1, 2, 3], [4, 5]], [[1], []], [[1, 2], [3, 4], [5]]):
+            for run in self.EXACT:
+                with self.assertRaises(DimensionError, msg=run.__name__):
+                    run(rows)
+                with self.assertRaises(DimensionError, msg=run.__name__):
+                    run(iter(rows))
+
+    def test_empty_blocks_are_refused_by_every_backend(self):
+        for rows in ([], [[]], [[], []], iter([])):
+            for run in self.EXACT:
+                with self.assertRaises(DimensionError, msg=run.__name__):
+                    run(rows)
+
+    def test_the_native_backends_take_integers_only(self):
+        blocks = {
+            "fractional float": [[1.5, 2], [3, 4]],              # a cast would make it 1
+            "integral float": [[1.0, 2], [3, 4]],
+            "bool": [[True, 2], [3, 4]],                         # a cast would make it 1
+            "fraction": [[F(1, 2), 2], [3, 4]],
+            "integral fraction": [[F(4, 2), 2], [3, 4]],
+            "decimal string": [["1.5", 2], [3, 4]],
+            "none": [[None, 2], [3, 4]],
+            "late in the block": [[1, 2], [3, 4], [5, 6.5]],
+        }
+        for name, rows in blocks.items():
+            for run in self.NATIVE_PATHS:
+                with self.assertRaises(StrictTypeError, msg=f"{name}: {run.__name__}"):
+                    run(rows)
+
+    def test_the_strict_kernel_checks_the_int64_range_before_casting(self):
+        for value in (1 << 63, -(1 << 63) - 1, 1 << 64, 10 ** 30):
+            with self.assertRaises(OverflowError):
+                B.accumulate_native_strict([[1, 2], [value, 4]])
+        self.assertEqual((B.INT64_MIN, B.INT64_MAX), (-(1 << 63), (1 << 63) - 1))
+
+    def test_the_exact_python_backends_take_rationals_and_refuse_floats(self):
+        rows = [[F(1, 2), 2], ["0.25", 4], [3, F(-7, 3)]]
+        g = B.accumulate_reference(rows)
+        self.assertEqual(g, B.accumulate_block(rows))
+        self.assertEqual(g.sums, (F(15, 4), F(11, 3)))
+        for bad in ([[1.5, 2], [3, 4]], [[True, 2], [3, 4]]):
+            for run in (B.accumulate_reference, B.accumulate_block):
+                with self.assertRaises(StrictTypeError):
+                    run(bad)
+
+    def test_iterators_are_read_once(self):
+        rows = [(1, 2), (3, 4), (5, 6)]
+        self.assertEqual(B.accumulate_reference(iter(rows)), Gram.of(rows))
+        self.assertEqual(B.accumulate_block(r for r in rows), Gram.of(rows))
+
+    @unittest.skipUnless(NATIVE and NUMPY, "native kernels not built")
+    def test_valid_integer_blocks_reach_the_kernels_unchanged(self):
+        np = B.np
+        rows = [(1, -2, 3), (4, 5, -6), (B.INT64_MAX, B.INT64_MIN, 0)]
+        want = Gram.of(rows)
+        self.assertEqual(B.accumulate_native(rows), want)
+        self.assertEqual(B.accumulate_native(iter(rows)), want)
+        small = [(1, -2, 3), (4, 5, -6)]
+        self.assertEqual(B.accumulate_native_strict(small), Gram.of(small))
+        numpy_rows = [tuple(np.int64(v) for v in r) for r in small]      # numpy integers are integers
+        self.assertEqual(B.accumulate_native(numpy_rows), Gram.of(small))
+        self.assertEqual(B.accumulate_native_strict(numpy_rows), Gram.of(small))
+        self.assertEqual(B.accumulate_native(np.array(small, dtype=np.int64)), Gram.of(small))
+        with self.assertRaises(StrictTypeError):                         # a float array is not
+            B.accumulate_native_strict(np.array([[1.5, 2.0]]))
+        wide = [(1 << 80, 1), (-(1 << 90), 2)]                           # beyond int64: the wider path
+        self.assertEqual(B.accumulate_native(wide), Gram.of(wide))
 
 
 class Harness(unittest.TestCase):

@@ -18,6 +18,23 @@ different products.
 | Certified | A float64 answer with a proven bound on its distance from the exact one | `float64-certified` (ridge with a positive penalty) |
 | Approximate | A float64 answer with no guarantee; its error is measured here against the exact answer | `float64` |
 
+## What each accumulation backend accepts
+
+Every backend takes a non-empty block of rows of one length and refuses an empty
+or ragged block before doing anything else. Nothing is truncated or coerced on
+the way to a kernel.
+
+| Backend | Values accepted | Refused |
+|---|---|---|
+| `reference`, `block` | Ints and exact rationals (`Fraction`, decimal strings) | Floats, bools |
+| `native` | Ints of any size (Python or numpy integers) | Floats, bools, `Fraction` values even when integral |
+| The bounded kernel alone (`accumulate_native_strict`) | Ints within int64 | The same, and a wider int raises `OverflowError` before the cast |
+| `float64` | Ints and floats | Approximate by declaration |
+
+The native backends are integer-only on purpose. A block with rational values
+goes to `reference` or `block`; there is no silent move from one input domain
+to another.
+
 ## What is checked before a number is reported
 
 - The data comes from a fixed seed, so inputs, results and bit widths reproduce
