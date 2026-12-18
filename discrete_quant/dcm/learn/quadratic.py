@@ -12,7 +12,7 @@ error is fitted from it, without the observations:
     ols             G b = h
     ridge           (G + lam P) b = h
     lasso           minimise rss(b) / 2 + lam * |b|_1            (penalised part)
-    elastic_net     lasso with an added (lam2 / 2) b^t b
+    elastic_net     lasso with an added (lam2 / 2) b^t b         (penalised part)
     best_subset     least squares on the best k of the regressors
     lattice         least squares over a lattice of coefficients
     certify_ridge   an error bound for a proposed ridge solution
@@ -28,8 +28,10 @@ Conventions. With an intercept its coefficient comes first and is named
 ``INTERCEPT``; the other coefficients follow in the order of the
 regressors. The intercept is penalised like any other coefficient unless
 ``penalise_intercept=False`` is passed, which is the convention of the
-functions these methods delegate to. The lasso objective above is half the
-rss plus the penalty, as in ``learn.lasso``.
+functions these methods delegate to. ``penalise_intercept=False`` exempts
+the intercept from every penalty of the family: the ridge penalty, and
+both the L1 and the L2 penalty of the elastic net. The lasso objective
+above is half the rss plus the penalty, as in ``learn.lasso``.
 
 A problem is compiled from a ``Gram`` (``from_gram``), which carries the
 schema along, or from observations (``from_observations``). The raw-data
@@ -134,12 +136,12 @@ class QuadraticProblem:
     def from_observations(cls, xs, ys, intercept=True, names=None):
         """Compile observations: rows ``xs`` of regressors and responses
         ``ys``. ``names`` labels the regressors (default: their indices)."""
+        ys = [Q(v) for v in ys]                  # read once: either may be an iterator
         g, h, q = linear.normal_equations(xs, ys, intercept)
         width = len(h) - int(intercept)
         names = tuple(range(width)) if names is None else tuple(names)
         if len(names) != width:
             raise DimensionError("one name per regressor is required")
-        ys = [Q(v) for v in ys]
         return cls(g, h, q, len(ys), ((INTERCEPT,) if intercept else ()) + names, None,
                    sum(ys, Fraction(0)), None, intercept, PsdEvidence.CONSTRUCTED)
 
@@ -250,6 +252,9 @@ class QuadraticProblem:
         return self.elastic_net(lam, 0, penalise_intercept, budget, "lasso")
 
     def elastic_net(self, lam, lam2, penalise_intercept=True, budget=None, family="elastic-net"):
+        """Minimise rss(b) / 2 + lam * sum |b_j| + (lam2 / 2) sum b_j^2, the
+        sums running over the penalised coefficients: all of them, or all
+        but the intercept with ``penalise_intercept=False``."""
         free = self._free(penalise_intercept)
         params = {"lam": Q(lam), "lam2": Q(lam2), "free": tuple(free)}
         return Model(self, family, params, lasso_mod.lasso(self.g, self.h, lam, lam2, free, budget))

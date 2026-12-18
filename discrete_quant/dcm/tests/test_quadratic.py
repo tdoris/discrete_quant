@@ -138,7 +138,7 @@ class Families(unittest.TestCase):
                 # the lasso objective is half the rss plus the penalties, less the constant q / 2
                 value = (self.prob.objective(m.beta) - self.q) / 2 \
                     + lam * sum(abs(b) for i, b in enumerate(m.beta) if i not in free) \
-                    + F(lam2) / 2 * sum(b * b for b in m.beta)
+                    + F(lam2) / 2 * sum(b * b for j, b in enumerate(m.beta) if j not in free)
                 self.assertEqual(value, lasso.objective(self.g, self.h, lam, m.beta, lam2, free))
         self.assertEqual(self.prob.lasso(2).result, self.prob.elastic_net(2, 0).result)
         self.assertEqual(self.prob.lasso(2).family, "lasso")

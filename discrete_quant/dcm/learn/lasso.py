@@ -2,9 +2,11 @@
 
 The problem, in terms of the sufficient statistics G = X^t X and h = X^t y,
 
-    minimise  (1/2) b^t G b - h^t b + lam * sum |b_j|  (+ (lam2/2) b^t b)
+    minimise  (1/2) b^t G b - h^t b + lam * sum_P |b_j| + (lam2/2) sum_P b_j^2
 
-has piecewise-linear optimality conditions. With a rational penalty the
+where P is the set of penalised coefficients: all of them except those
+listed in ``free``. A free coefficient (an intercept, usually) carries
+neither penalty. The problem has piecewise-linear optimality conditions. With a rational penalty the
 solution is rational: on its support S with signs s it solves
 G_SS b_S = h_S - lam s. ``lasso`` finds the support with an exact active-set
 method, and the result is returned only after ``kkt_check`` has verified
@@ -17,7 +19,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
 
-from ..core import BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit, budget_or_default
+from ..core import (BudgetExceeded, DimensionError, DomainError, Q, ResourceLimit, budget_or_default,
+                    is_int)
 from ..operators import linalg
 
 
@@ -25,7 +28,18 @@ def _sign(x):
     return (x > 0) - (x < 0)
 
 
-def _prepare(g, h, lam, lam2):
+def _free(free, n):
+    """The unpenalised indices as a set, validated."""
+    free = set(free)
+    if any(not is_int(j) or not 0 <= j < n for j in free):
+        raise DimensionError(f"unpenalised coefficients are indices in 0..{n - 1}")
+    return free
+
+
+def _prepare(g, h, lam, lam2, free=()):
+    """G with lam2 added to the diagonal of every penalised coefficient,
+    h, lam and the set of free indices. After this the L2 penalty is part
+    of the matrix and only the L1 penalty remains to be handled."""
     g, h = linalg.matrix(g), linalg.vector(h)
     n = len(h)
     if linalg.shape(g) != (n, n):
@@ -33,25 +47,28 @@ def _prepare(g, h, lam, lam2):
     lam, lam2 = Q(lam), Q(lam2)
     if lam < 0 or lam2 < 0:
         raise DomainError("penalties must be non-negative")
+    free = _free(free, n)
     if lam2:
-        g = [[g[i][j] + (lam2 if i == j else 0) for j in range(n)] for i in range(n)]
-    return g, h, lam
+        g = [[g[i][j] + (lam2 if i == j and i not in free else 0) for j in range(n)]
+             for i in range(n)]
+    return g, h, lam, free
 
 
 def objective(g, h, lam, beta, lam2=0, free=()):
     """Value of the penalised objective; coefficients listed in ``free``
-    carry no L1 penalty."""
-    g, h, lam = _prepare(g, h, lam, lam2)
+    carry neither the L1 nor the L2 penalty."""
+    g, h, lam, free = _prepare(g, h, lam, lam2, free)
     beta = linalg.vector(beta)
-    free = set(free)
     return (linalg.quadratic_form(g, beta) / 2 - linalg.dot(h, beta)
             + lam * sum((abs(b) for j, b in enumerate(beta) if j not in free), Fraction(0)))
 
 
 def kkt_check(g, h, lam, beta, lam2=0, free=()):
     """Exact optimality test. Returns the list of violated conditions as
-    (index, description); empty means beta is a minimiser."""
-    g, h, lam = _prepare(g, h, lam, lam2)
+    (index, description); empty means beta is a minimiser, provided G is
+    positive semidefinite (the conditions are then sufficient as well as
+    necessary). ``free`` coefficients carry neither penalty."""
+    g, h, lam, free = _prepare(g, h, lam, lam2, free)
     beta = linalg.vector(beta)
     grad = [a - b for a, b in zip(linalg.matvec(g, beta), h)]
     bad = []
@@ -105,9 +122,8 @@ def lasso(g, h, lam, lam2=0, free=(), budget=None):
     """
     budget = budget_or_default(budget)
     g0, h0, lam0 = [list(row) for row in g], list(h), lam   # read the inputs once
-    g, h, lam = _prepare(g0, h0, lam, lam2)
+    g, h, lam, free = _prepare(g0, h0, lam, lam2, free)
     n = len(h)
-    free = set(free)
     try:
         beta = _active_set(g, h, lam, n, free, budget)
         if beta is None or kkt_check(g, h, lam, beta, 0, free):
@@ -169,9 +185,8 @@ def lasso_enumerate(g, h, lam, lam2=0, free=(), budget=None):
     that satisfies the optimality conditions. Exponential in the number of
     penalised coefficients. Raises BudgetExceeded when a budget runs out."""
     budget = budget_or_default(budget)
-    g, h, lam = _prepare(g, h, lam, lam2)
+    g, h, lam, free = _prepare(g, h, lam, lam2, free)
     n = len(h)
-    free = set(free)
     pen = [j for j in range(n) if j not in free]
     if len(pen) > 16:
         raise DomainError("too many coefficients to enumerate")
