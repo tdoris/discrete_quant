@@ -435,5 +435,38 @@ class GramInvariants(unittest.TestCase):
         self.assertNotIn(ghost, [Gram.of([a, b]) for a in ([0], [2], [5]) for b in ([0], [2], [5])])
 
 
+class GramIndices(unittest.TestCase):
+    """Issue 3: indices are measured columns; the intercept has no index."""
+
+    def setUp(self):
+        self.g = Gram.of([[1, 2, 5], [2, 4, 3], [4, 3, 8], [7, 1, 2]])
+
+    def test_negative_and_out_of_range_indices_are_refused(self):
+        g = self.g
+        for call in (lambda: g.regression(-1, [0]), lambda: g.regression(2, [-1]),
+                     lambda: g.regression(2, [0, -3]), lambda: g.regression(3, [0]),
+                     lambda: g.regression(2, [0, 3]), lambda: g.regression(-1, [0], intercept=False),
+                     lambda: g.mean(-1), lambda: g.mean(3), lambda: g.variance(-1),
+                     lambda: g.covariance(0, 3), lambda: g.scatter(-1, 0), lambda: g.correlation(0, -2)):
+            with self.assertRaises(DimensionError):
+                call()
+        for call in (lambda: g.regression(True, [0]), lambda: g.regression(2, [F(1)]),
+                     lambda: g.regression(2, [0.0]), lambda: g.mean("0")):
+            with self.assertRaises(StrictTypeError):
+                call()
+        with self.assertRaises(DomainError):
+            g.regression(1, [0, 1])
+
+    def test_valid_indices_are_unchanged(self):
+        rows = [[1, 2, 5], [2, 4, 3], [4, 3, 8], [7, 1, 2]]
+        xs, ys = [r[:2] for r in rows], [r[2] for r in rows]
+        for intercept in (True, False):
+            fit = self.g.regression(2, [0, 1], intercept=intercept)
+            self.assertEqual(fit.coefficients, linear_ols(xs, ys, intercept).solution)
+        fit = self.g.regression(0, iter([2]))                         # an iterator, last column as regressor
+        self.assertEqual(fit.coefficients,
+                         linear_ols([[r[2]] for r in rows], [r[0] for r in rows]).solution)
+
+
 if __name__ == "__main__":
     unittest.main()

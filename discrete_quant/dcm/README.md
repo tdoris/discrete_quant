@@ -51,7 +51,7 @@ A module imports only from the layers below it.
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
 | L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 9,400 lines of source and 2,800 lines of tests (194 tests).
+The package has about 9,400 lines of source and 3,000 lines of tests (205 tests).
 
 ## The five contracts
 
@@ -124,7 +124,7 @@ only when the result is refined.
 | Correlation threshold | `25 C² > 16 A B` with integer scatter sums, for `ρ > 4/5` |
 | Hypothesis tests | Exact tail sums; exhaustive or exactly sampled permutation tests |
 | Linear programme | Simplex over rationals with Bland's rule; optimal dual, Farkas vector, or unbounded ray |
-| Ridge regression | Exact solve; a float candidate is accepted with the bound `‖β̂ − β‖² ≤ rᵗr / λ²` |
+| Ridge regression | Exact solve; a float candidate is accepted with the bound `‖β̂ − β‖² ≤ rᵗr / μ²`, after `G + λP − μI` has been verified symmetric positive semidefinite (`μ = λ` by default when every coordinate is penalised) |
 | Lasso | Active-set search; the result is accepted only when the optimality conditions hold exactly |
 | Logistic loss | Loss as an enclosure; two models compared, or `UNDETERMINED` |
 | Decision tree, k-means, nearest neighbours | Integer impurity and squared distances; ties broken by a stated rule |
@@ -217,6 +217,8 @@ Every finding was reproduced, fixed, and given a regression test in
 
 | 3 | 4 | A check of the round 2 fixes only: integer division in a user-defined field, a square-root domain hidden by a coarse enclosure, and two inputs that the new validation refused wrongly (algebraic logarithm bases, `range` as tensor data) |
 
+| 4 | 3 | GitHub issues 1–3, on revision `874ed18`. A ridge error bound issued for an indefinite matrix, because the Gram matrix was assumed positive semidefinite. A difference of two `Gram` objects with a negative variance. A negative column index in `Gram.regression` selecting the intercept as the response |
+
 Round 2 confirmed the round 1 fixes as sound, including the gcd-based equality
 test for algebraic numbers and the rank witnesses without a cut-off.
 
@@ -250,6 +252,11 @@ grew without bound.
 - **Logistic regression** is present as a certified comparison of losses and as
   gradient enclosures. There is no certified optimiser.
 - **Quadratic programmes** take equality constraints only.
+- **Removal from a `Gram`.** `a - b` is returned only if it passes the necessary
+  conditions for being the statistics of a dataset (non-negative count, symmetry,
+  positive semidefinite with rank at most the count). Whether the removed
+  observations were present is the caller's claim and cannot be checked from the
+  statistics.
 - **Computable reals** cannot decide equality. A comparison of equal values
   returns `UNDETERMINED` when the budget ends.
 - **Formal proof.** No part is machine-checked. The certificates are checked by

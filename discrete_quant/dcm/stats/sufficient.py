@@ -156,12 +156,24 @@ class Gram:
         if self.n < n:
             raise DomainError(f"needs at least {n} observations, have {self.n}")
 
+    def _col(self, i, what="column"):
+        """A measured-column index, 0 <= i < k. Negative indices are refused:
+        in the augmented matrix -1 would not mean the last measured column."""
+        if not is_int(i):
+            raise StrictTypeError(f"{what} index must be an int")
+        if not 0 <= i < self.k:
+            raise DimensionError(f"{what} index {i} is outside 0..{self.k - 1}")
+        return i
+
     def mean(self, i):
+        self._col(i)
         self._need(1)
         return self.sums[i] / self.n
 
     def scatter(self, i, j):
         """n * sum(x y) - sum(x) sum(y): n squared times the covariance."""
+        self._col(i)
+        self._col(j)
         return self.n * self.cross[i][j] - self.sums[i] * self.sums[j]
 
     def covariance(self, i, j, sample=False):
@@ -179,8 +191,12 @@ class Gram:
         return Correlation(self.scatter(i, j), self.scatter(i, i), self.scatter(j, j))
 
     def regression(self, y, xs, intercept=True):
-        """Least squares of column y on columns xs. Returns a ``Fit``."""
-        xs = list(xs)
+        """Least squares of column y on columns xs. Returns a ``Fit``.
+
+        y and xs index the measured columns, 0 to k-1. The intercept is
+        requested with ``intercept`` and has no index."""
+        xs = [self._col(i, "regressor") for i in xs]
+        self._col(y, "response")
         if y in xs:
             raise DomainError("the response cannot also be a regressor")
         self._need(1)
