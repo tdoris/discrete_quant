@@ -1,0 +1,123 @@
+name: CI
+
+# Three kinds of check, kept apart because they establish different things:
+#
+#   core     both Python test suites with the standard library alone
+#   full     the same suites with numpy, pandas and the native kernels built,
+#            so the tests that are skipped in "core" run; the job fails if the
+#            kernels did not build, and reports what ran
+#   lean     the Lean proofs in formal/ are built and their axioms audited
+#
+# "lean" checks the mathematics. The Python implementation is tested, not
+# verified; see formal/README.md.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Python tests, standard library only (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Foundation (dcm)
+        run: python -m unittest discover -s discrete_quant/dcm/tests -t .
+      - name: Finance (discrete), optional backends skipped
+        run: python -m unittest discover -s discrete_quant/discrete/tests -t .
+      - name: Lean audit script
+        run: python -m unittest formal/test_audit.py
+
+  full:
+    name: Python tests with numpy and the native kernels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: discrete_quant/discrete/requirements-research.txt
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ libgmp-dev
+          python -m pip install -r discrete_quant/discrete/requirements-research.txt
+      - name: Build the native kernels
+        run: sh discrete_quant/discrete/native/build.sh python
+      - name: Report the backends, and fail if the kernels are missing
+        run: |
+          python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys
+          from discrete_quant.discrete import backends
+          from discrete_quant.discrete.native import auto
+          print("Backends in this job:", auto.BACKEND)
+          print()
+          print("| Task | Backend | Kind | Available |")
+          print("|---|---|---|---|")
+          for b in backends.backends():
+              print(f"| {b.task} | {b.name} | {b.exactness.value} | {'yes' if b.available else 'NO'} |")
+          missing = [b.name for b in backends.backends() if not b.available]
+          if missing or "GMP" not in auto.BACKEND or "multi-modular" not in auto.BACKEND:
+              print()
+              print("FAILED: this job exists to cover the optional backends, and some are missing.")
+              sys.exit(1)
+          EOF
+      - name: Foundation (dcm)
+        run: python -m unittest discover -s discrete_quant/dcm/tests -t .
+      - name: Finance (discrete), every backend
+        run: |
+          python -m unittest discover -s discrete_quant/discrete/tests -t . 2>&1 | tee result.txt
+          status=${PIPESTATUS[0]}
+          {
+            echo
+            echo "Finance suite with native kernels: $(tail -n 3 result.txt | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "skipped=" result.txt; then
+            echo "FAILED: tests were skipped in the job that is meant to run all of them" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          exit $status
+      - name: Benchmark harness, quick plan (correctness gates only)
+        run: python -m discrete_quant.discrete.bench_backends --quick --repeats 1
+
+  lean:
+    name: Lean proofs and axiom audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain pinned in formal/lean-toolchain, restores the
+      # Mathlib build cache for the revision pinned in formal/lake-manifest.json,
+      # and runs `lake build`. A proof that does not check fails here.
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: formal
+          use-mathlib-cache: true
+          build: true
+          test: false
+          lint: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Fails on sorryAx, on any axiom beyond propext, Classical.choice and
+      # Quot.sound, on a theorem with no result, and on sorry / admit /
+      # native_decide / axiom in the sources. The standard axioms in use are
+      # listed in the job summary.
+      - name: Audit the axioms
+        run: python formal/audit.py

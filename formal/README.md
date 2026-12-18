@@ -14,7 +14,20 @@ cd formal
 lake exe cache get        # downloads prebuilt Mathlib; a few GB, once
 lake build                # checks every proof
 lake env lean Audit.lean  # prints the axioms each theorem depends on
+python audit.py           # the same, with a verdict; exit status 1 on failure
 ```
+
+`audit.py` (standard library only) runs `Audit.lean` and fails if
+
+- a theorem named there has no result, so its proof was not checked;
+- a theorem depends on `sorryAx` (an unfinished proof) or on any axiom other
+  than the three standard ones;
+- a source file contains `sorry`, `admit`, `native_decide` or declares an
+  `axiom`.
+
+The standard axioms in use are reported separately from the verdict, because
+they are expected. `test_audit.py` checks that the script rejects each of those
+cases; it needs no Lean.
 
 - **Toolchain:** Lean `v4.37.1` and Mathlib `v4.37.1`, pinned in
   `lean-toolchain`, `lakefile.toml` and `lake-manifest.json`.
@@ -23,9 +36,13 @@ lake env lean Audit.lean  # prints the axioms each theorem depends on
 - **Axioms:** `Audit.lean` reports, for each of the 23 theorems listed here,
   exactly `propext`, `Classical.choice` and `Quot.sound`. These are the three
   axioms of Lean's standard classical logic, which Mathlib uses throughout.
-- The proofs are not run in the Python test suites and there is no continuous
-  integration for them. They were last checked on the commit that added this
-  file.
+- **Continuous integration.** The `lean` job of `.github/workflows/ci.yml`
+  builds the proofs with the pinned toolchain and Mathlib (from Mathlib's build
+  cache) and runs `audit.py` on every push and pull request. A proof that stops
+  checking, an unfinished proof or a new axiom fails the job. The table of
+  theorems and axioms is written to the job summary.
+- A green `lean` job means the statements here are proved. It does not mean the
+  Python code is verified: that link is still the tables below and the tests.
 
 ## What is proved
 

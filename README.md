@@ -1,5 +1,7 @@
 # discrete_quant
 
+[![CI](https://github.com/tdoris/discrete_quant/actions/workflows/ci.yml/badge.svg)](https://github.com/tdoris/discrete_quant/actions/workflows/ci.yml)
+
 Exact, discrete counterparts of methods that are usually computed with real
 numbers, and their application to market data.
 
@@ -241,6 +243,30 @@ python -m unittest discover -s discrete_quant/discrete/tests -t .
 
 Tests that need numpy, pandas or the native kernels are skipped when those are
 absent.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request. Its three jobs
+establish different things and are reported separately:
+
+| Job | What runs | What a pass means |
+|---|---|---|
+| `core` | Both suites with the standard library alone, on Linux and Windows, and the tests of the Lean audit script | The exact cores work with nothing installed; optional backends are skipped |
+| `full` | Both suites with numpy and pandas installed and the native kernels built, then the quick benchmark plan | Every backend was exercised. The job lists the backends it had, and fails if a kernel did not build or any test was skipped |
+| `lean` | `lake build` of `formal/` with the pinned Lean and Mathlib, then `formal/audit.py` | Every theorem is proved from Lean's three standard axioms; no unfinished proof, no added axiom |
+
+The `lean` job checks mathematics. The Python implementation is tested, not
+verified; [formal/README.md](formal/README.md) says which theorem each
+contract relies on.
+
+To run the same checks locally:
+
+```
+python -m unittest discover -s discrete_quant/dcm/tests -t .
+python -m unittest discover -s discrete_quant/discrete/tests -t .
+python -m unittest formal/test_audit.py
+cd formal && lake exe cache get && lake build && python audit.py     # needs Lean (elan)
+```
 
 ## Research environment
 
