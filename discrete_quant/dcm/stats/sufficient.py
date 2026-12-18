@@ -63,8 +63,13 @@ semidefinite whenever the source is, because it is a congruence.
     max(x, 0) are not functions of these statistics.
   * Two transformed objects describe one dataset only if the same map was
     applied to both. With a schema, ``transform`` takes the fields of the
-    new columns from the caller, and ``centre`` records the shift in the
-    encoding label, so blocks centred on different means do not merge.
+    new columns from the caller and records the map itself, coefficients
+    and offsets, in the schema's lineage (``Schema.affine``). Blocks
+    transformed by the same map merge; blocks transformed by different
+    maps do not, whatever the new columns are called, and neither do
+    blocks centred on different means. ``reinterpret`` is the explicit
+    override: the caller's assertion that the statistics are of the
+    columns another schema describes.
 
 Evidence. Z^t Z is positive semidefinite for every dataset, and results
 downstream rely on that (a ridge error bound, for one). ``Gram.evidence``
@@ -108,7 +113,7 @@ from ..core import (DimensionError, DomainError, Ordering, Q, ResourceLimit, Str
                     is_int, ordering_of)
 from ..operators import linalg
 from ..scalar.algebraic import Algebraic
-from .schema import INTEGER, RATIONAL, Field, Schema, SchemaError, require_same
+from .schema import INTEGER, Schema, SchemaError, require_same
 
 INTERCEPT = "(intercept)"
 
@@ -450,10 +455,13 @@ class Gram:
         sum_i columns[j][i] * x[i] + offsets[j].
 
         With a schema, ``fields`` is required: the ``Field`` (or name) of
-        each new column, which only the caller can know. The encoding,
-        missing-data policy and population are kept. The domain stays
-        integer if it was and every coefficient and offset is an integer,
-        and is rational otherwise."""
+        each new column, which only the caller can know. The new schema is
+        ``Schema.affine`` of the old: its lineage identifies this map, so
+        the result merges only with statistics transformed by the same
+        coefficients and offsets from an equal source schema. The
+        encoding, missing-data policy and population are kept. The domain
+        stays integer if it was and every coefficient and offset is an
+        integer, and is rational otherwise."""
         maps = []
         for spec in columns:
             if isinstance(spec, dict):
@@ -478,14 +486,10 @@ class Gram:
         else:
             if fields is None:
                 raise SchemaError("the new columns need fields: pass fields=[...]")
-            fields = tuple(Field(f) if isinstance(f, str) else f for f in fields)
+            fields = tuple(fields)
             if len(fields) != m:
                 raise DimensionError("one field per new column is required")
-            whole = all(c.denominator == 1 for vec in maps for c in vec) \
-                and all(c.denominator == 1 for c in shift)
-            domain = INTEGER if self._schema.domain == INTEGER and whole else RATIONAL
-            out = Gram(Schema(fields, domain, self._schema.encoding, self._schema.missing,
-                              self._schema.population))
+            out = Gram(self._schema.affine(maps, shift, fields))
         n = self._n
         u = linalg.matvec(maps, self._sums)                               # A s
         core = linalg.matmul(linalg.matmul(maps, self._cross), linalg.transpose(maps))
@@ -497,23 +501,36 @@ class Gram:
 
     def centre(self, columns=None):
         """The statistics with the mean subtracted from each of ``columns``
-        (default: all). Needs at least one observation. With a schema the
-        shift is appended to the encoding label, because centred statistics
-        add up only with statistics shifted by the same amounts."""
+        (default: all). Needs at least one observation. It is the affine
+        map with the identity matrix and the offsets -mean, so with a
+        schema the shifts are part of the lineage: centred statistics add
+        up only with statistics shifted by the same amounts."""
         self._need(1)
         chosen = set(range(self._k) if columns is None else (self._col(c) for c in columns))
         shift = [Fraction(-self._sums[i]) / self._n if i in chosen else Fraction(0)
                  for i in range(self._k)]
         identity = [[Fraction(int(i == j)) for i in range(self._k)] for j in range(self._k)]
+        return self.transform(identity, shift,
+                              None if self._schema is None else self._schema.fields)
+
+    def reinterpret(self, schema):
+        """The same statistics under another schema, on the caller's
+        assertion that they are statistics of the columns it describes.
+        This is the deliberate override of the checks that keep unlike
+        statistics apart: nothing verifies it. Its use is for columns
+        known to be the same that were derived by different routes (two
+        sequences of maps that compose to one), whose lineages differ.
+        The numbers and their evidence are unchanged."""
         if self._schema is None:
-            return self.transform(identity, shift)
-        out = self.transform(identity, shift, self._schema.fields)
-        note = ",".join(f"{self._schema.names[i]}={shift[i]}" for i in sorted(chosen))
-        label = f"{self._schema.encoding};shift({note})" if self._schema.encoding else f"shift({note})"
-        moved = Gram(Schema(out._schema.fields, out._schema.domain, label, out._schema.missing,
-                            out._schema.population))
-        moved._n, moved._sums, moved._cross, moved._evidence = out._n, out._sums, out._cross, out._evidence
-        return moved
+            return self.declare(schema)
+        if not isinstance(schema, Schema):
+            raise StrictTypeError("reinterpret expects a Schema")
+        if len(schema) != self._k:
+            raise DimensionError("the schema has a different number of columns")
+        if schema.domain == INTEGER and any(
+                type(x) is not int for x in self._sums + [v for r in self._cross for v in r]):
+            raise SchemaError("the schema declares integer columns")
+        return self._copy(schema)
 
     def as_rational(self):
         """The same statistics with the domain declared rational."""

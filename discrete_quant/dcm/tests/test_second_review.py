@@ -1,17 +1,20 @@
 """Regression tests for the second review (issues 17 to 25), by issue."""
 
+import pickle
 import unittest
 from fractions import Fraction as F
 
 from discrete_quant.dcm import codec
 from discrete_quant.dcm.certify import PsdEvidence
-from discrete_quant.dcm.core import Budget, DimensionError, DomainError, ResourceLimit
+from discrete_quant.dcm.core import (Budget, DimensionError, DomainError, ResourceLimit,
+                                     StrictTypeError)
 from discrete_quant.dcm.learn import lasso, linear
 from discrete_quant.dcm.learn import quadratic as Q
 from discrete_quant.dcm.learn.linear import CertifiedCandidate
 from discrete_quant.dcm.learn.quadratic import Model, QuadraticProblem, SubsetFit, unrealisable
 from discrete_quant.dcm.learn.quantised import LatticeFit
 from discrete_quant.dcm.operators import linalg as L
+from discrete_quant.dcm.stats.schema import Field, Schema, SchemaError
 from discrete_quant.dcm.stats.sufficient import INTERCEPT, Gram
 
 XS = [[1, 4], [2, -1], [3, 5], [5, 2], [8, -3], [9, 7]]
@@ -477,6 +480,185 @@ class VerificationStrength(unittest.TestCase):
             self.assertFalse(v, family)
             self.assertTrue(v.failures)
         self.assertFalse(Model(None, "ols", {}, ols.result).verify())
+
+
+class AffineLineage(unittest.TestCase):
+    """Issue 19: a transformed schema records the map that produced it."""
+
+    ROWS = [[1, 2, 5], [3, 4, 6], [7, 1, 2], [2, 9, 4], [5, 5, 5], [0, 3, 8]]
+    SOURCE = Schema((Field("a", "USD", 100), Field("b", "USD", 100), Field("y", "USD", 100)),
+                    "integer", "closes-v1", population="daily bars")
+
+    def block(self, lo, hi, schema=None):
+        return Gram.of(self.ROWS[lo:hi], schema or self.SOURCE)
+
+    def test_the_example_of_the_issue(self):
+        g = Gram.of([[1, 2], [3, 4]], Schema(("a", "b")))
+        u = g.transform([{"a": 1, "b": -1}], fields=["spread"])
+        v = g.transform([{"a": 1, "b": 1}], fields=["spread"])
+        self.assertEqual(u.schema.names, v.schema.names)         # the caller's name says nothing
+        self.assertNotEqual(u.schema, v.schema)
+        with self.assertRaises(SchemaError) as caught:
+            u + v
+        self.assertIn("derived differently", str(caught.exception))
+
+    def test_identical_maps_of_compatible_partitions_merge(self):
+        spec = dict(columns=[{"a": 1, "b": -1}, {"y": 1}], offsets=[F(1, 2), 0],
+                    fields=[Field("spread", "USD", 100), Field("y", "USD", 100)])
+        left, right, whole = (self.block(0, 3).transform(**spec), self.block(3, 6).transform(**spec),
+                              self.block(0, 6).transform(**spec))
+        self.assertEqual(left.schema, right.schema)
+        self.assertEqual(left + right, whole)
+        self.assertEqual(whole, Gram.of([[r[0] - r[1] + F(1, 2), r[2]] for r in self.ROWS],
+                                        whole.schema))
+        # the same map written three ways is one lineage: dict, dense vector, other numerals
+        dense = self.block(0, 3).transform([[1, -1, 0], [0, 0, 1]], ["1/2", "0"], spec["fields"])
+        split = self.block(0, 3).transform([{"b": -1, "a": F(2, 2)}, {"y": "1"}], [F(2, 4), 0],
+                                           spec["fields"])
+        self.assertEqual(dense.schema, left.schema)
+        self.assertEqual(split.schema, left.schema)
+        self.assertEqual(dense, left)
+
+    def test_any_difference_in_the_map_or_its_source_separates(self):
+        fields = [Field("spread", "USD", 100)]
+        base = self.block(0, 3).transform([{"a": 1, "b": -1}], [0], fields)
+        other_source = Schema(self.SOURCE.fields, "integer", "closes-v2", population="daily bars")
+        rescaled = self.block(3, 6).rescale({"a": 1000})
+        renamed = Schema((Field("a", "USD", 100), Field("c", "USD", 100), Field("y", "USD", 100)),
+                         "integer", "closes-v1", population="daily bars")
+        variants = {
+            "coefficient": self.block(3, 6).transform([{"a": 1, "b": 1}], [0], fields),
+            "scaled coefficient": self.block(3, 6).transform([{"a": 2, "b": -2}], [0], fields),
+            "offset": self.block(3, 6).transform([{"a": 1, "b": -1}], [1], fields),
+            "column": self.block(3, 6).transform([{"a": 1, "y": -1}], [0], fields),
+            "source encoding": self.block(3, 6, other_source).transform([{"a": 1, "b": -1}], [0], fields),
+            "source scale": rescaled.transform([{"a": 1, "b": -1}], [0], fields),
+            "source name": self.block(3, 6, renamed).transform([{"a": 1, "c": -1}], [0], fields),
+            "untransformed": self.block(3, 6).select(["a"]).reinterpret(
+                Schema(tuple(fields), "integer", "closes-v1", population="daily bars")),
+        }
+        lineages = {base.schema.lineage}
+        for name, other in variants.items():
+            with self.assertRaises(SchemaError, msg=name):
+                base + other
+            lineages.add(other.schema.lineage)
+        self.assertEqual(len(lineages), len(variants) + 1)
+        # a different missing-data policy is carried by the schema itself, as before
+        self.assertEqual(base.schema.population, "daily bars")
+
+    def test_selection_rescaling_and_the_domain_keep_the_lineage(self):
+        fields = [Field("spread", "USD", 100), Field("y", "USD", 100)]
+        spec = dict(columns=[{"a": 1, "b": -1}, {"y": 1}], fields=fields)
+        left, right = self.block(0, 3).transform(**spec), self.block(3, 6).transform(**spec)
+        lineage = left.schema.lineage
+        self.assertTrue(lineage.startswith("affine-v1:") and len(lineage) == 10 + 64)
+        self.assertEqual(left.schema.domain, "integer")
+        for change in (lambda g: g.select(["y", "spread"]), lambda g: g.select(["spread"]),
+                       lambda g: g.rescale({"spread": 1000}), lambda g: g.as_rational()):
+            a, b = change(left), change(right)
+            self.assertEqual(a.schema.lineage, lineage)
+            self.assertEqual((a + b).n, 6)
+        self.assertEqual(self.block(0, 3).select(["a"]).schema.lineage, "")
+        # the domain is not part of the source's identity
+        self.assertEqual(self.block(0, 3).as_rational().transform(**spec).schema,
+                         left.as_rational().schema)
+        # but a selection of the transformed columns is not a selection of the source's
+        with self.assertRaises(SchemaError):
+            left.select(["y"]) + self.block(3, 6).select(["y"])
+
+    def test_composition(self):
+        f1 = [Field("s", "USD", 100), Field("y", "USD", 100)]
+        f2 = [Field("t", "USD", 100)]
+        step1 = dict(columns=[{"a": 1, "b": -1}, {"y": 1}], fields=f1)
+        step2 = dict(columns=[{"s": 2, "y": 1}], offsets=[3], fields=f2)
+        left = self.block(0, 3).transform(**step1).transform(**step2)
+        right = self.block(3, 6).transform(**step1).transform(**step2)
+        self.assertEqual(left.schema, right.schema)              # the same sequence of maps
+        whole = left + right
+        direct = self.block(0, 6).transform([{"a": 2, "b": -2, "y": 1}], [3], f2)
+        self.assertEqual((whole.n, whole.sums, whole.cross), (direct.n, direct.sums, direct.cross))
+        self.assertNotEqual(whole.schema.lineage, direct.schema.lineage)   # conservative
+        with self.assertRaises(SchemaError):
+            whole + direct
+        # the caller may assert they are the same columns; nothing checks that
+        self.assertEqual(whole.reinterpret(direct.schema), direct)
+        self.assertEqual((whole.reinterpret(direct.schema) + direct).n, 12)
+        other_first = self.block(3, 6).transform([{"a": 1, "b": 1}, {"y": 1}], fields=f1)
+        with self.assertRaises(SchemaError):
+            left + other_first.transform(**step2)                # the difference is inherited
+
+    def test_centring(self):
+        a, b = self.block(0, 3), self.block(3, 6)
+        ca, cb = a.centre(), b.centre()
+        self.assertEqual(ca.schema.fields, self.SOURCE.fields)
+        self.assertEqual(ca.schema.encoding, "closes-v1")
+        with self.assertRaises(SchemaError):
+            ca + cb                                              # different means: different offsets
+        with self.assertRaises(SchemaError):
+            ca + a
+        means = [a.mean(i) for i in range(3)]
+        same = a.transform([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [-m for m in means], self.SOURCE.fields)
+        self.assertEqual(same, ca)                               # centring is that affine map
+        shifted_b = b.transform([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [-m for m in means],
+                                self.SOURCE.fields)
+        self.assertEqual((ca + shifted_b).n, 6)                  # the same shift merges
+
+    def test_serialisation_keeps_the_lineage(self):
+        fields = [Field("spread", "USD", 100)]
+        u = self.block(0, 6).transform([{"a": 1, "b": -1}], fields=fields)
+        v = self.block(0, 6).transform([{"a": 1, "b": 1}], fields=fields)
+        for g in (u, v):
+            self.assertEqual(Schema.from_dict(g.schema.to_dict()), g.schema)
+            back = codec.loads(codec.dumps(g))
+            self.assertEqual(back, g)
+            self.assertEqual(back.schema.lineage, g.schema.lineage)
+            self.assertEqual(pickle.loads(pickle.dumps(g.schema)), g.schema)
+        self.assertNotEqual(u.schema.digest(), v.schema.digest())
+        self.assertNotEqual(codec.dumps(u.schema), codec.dumps(v.schema))
+        with self.assertRaises(SchemaError):
+            codec.loads(codec.dumps(u)) + codec.loads(codec.dumps(v))
+        # a schema pickled before the field existed loads as measured columns
+        old = Schema.__new__(Schema)
+        state = dict(self.SOURCE.__dict__)
+        del state["lineage"]
+        state["version"] = 1
+        old.__setstate__(state)
+        self.assertEqual(old, self.SOURCE)
+        # a problem compiled from transformed statistics carries the schema, lineage included
+        fit = QuadraticProblem.from_gram(
+            self.block(0, 6).transform([{"a": 1, "b": -1}, {"y": 1}],
+                                       fields=[Field("spread", "USD", 100), Field("y", "USD", 100)]),
+            "y", ["spread"])
+        self.assertTrue(fit.schema.lineage)
+        self.assertEqual(codec.loads(codec.dumps(fit)).schema, fit.schema)
+
+    def test_schema_affine_is_validated(self):
+        s = self.SOURCE
+        for call in (lambda: s.affine([], [], []), lambda: s.affine([[1, 0]], [0], ["x"]),
+                     lambda: s.affine([[1, 0, 0]], [0, 0], ["x"]),
+                     lambda: s.affine([[1, 0, 0]], [0], ["x", "z"])):
+            with self.assertRaises(DimensionError):
+                call()
+        self.assertEqual(s.affine([[1, 0, 0]], [0], ["x"]).domain, "integer")
+        self.assertEqual(s.affine([[F(1, 2), 0, 0]], [0], ["x"]).domain, "rational")
+        self.assertEqual(s.affine([[1, 0, 0]], [F(1, 2)], ["x"]).domain, "rational")
+        self.assertIn("derived differently", " ".join(
+            s.affine([[1, 0, 0]], [0], ["x"]).differences(s.affine([[1, 0, 0]], [1], ["x"]))))
+
+    def test_reinterpret(self):
+        g = self.block(0, 3)
+        other = Schema(("p", "q", "r"), "integer")
+        moved = g.reinterpret(other)
+        self.assertEqual((moved.n, moved.sums, moved.cross, moved.evidence),
+                         (g.n, g.sums, g.cross, g.evidence))
+        self.assertEqual(moved.schema, other)
+        self.assertEqual(Gram.of(self.ROWS[:3]).reinterpret(other), moved)    # no schema: declare
+        with self.assertRaises(DimensionError):
+            g.reinterpret(Schema(("p", "q")))
+        with self.assertRaises(SchemaError):
+            g.transform([{"a": F(1, 2)}], fields=["h"]).reinterpret(Schema(("h",), "integer"))
+        with self.assertRaises(StrictTypeError):
+            g.reinterpret("p,q,r")
 
 
 if __name__ == "__main__":

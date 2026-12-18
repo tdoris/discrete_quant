@@ -101,7 +101,7 @@ class DeterministicBytes(unittest.TestCase):
         self.assertNotIn(" ", text.replace("daily", ""))
         env = json.loads(text)
         self.assertEqual(list(env), sorted(env))
-        self.assertEqual((env["format"], env["version"], env["kind"]), ("dcm", 1, "gram"))
+        self.assertEqual((env["format"], env["version"], env["kind"]), ("dcm", 2, "gram"))
         self.assertEqual(env["body"]["cross"], [["5/4", "-2"], ["4"]])     # the upper triangle
         self.assertEqual(env["body"]["sums"], ["3/2", "-2"])
         self.assertEqual(dumps(Schema(("caf\u00e9",))).count(b"\\u00e9"), 1)
@@ -148,10 +148,12 @@ class Validation(unittest.TestCase):
             "missing key": lambda e: e["body"].pop("schema"),
             "unknown kind": lambda e: e.__setitem__("kind", "grammar"),
             "wrong format": lambda e: e.__setitem__("format", "json"),
-            "newer version": lambda e: e.__setitem__("version", 2),
+            "newer version": lambda e: e.__setitem__("version", 3),
             "version zero": lambda e: e.__setitem__("version", 0),
             "extra envelope key": lambda e: e.__setitem__("digest", "00"),
-            "schema version": lambda e: e["body"]["schema"].__setitem__("version", 2),
+            "schema version": lambda e: e["body"]["schema"].__setitem__("version", 3),
+            "old schema in new bytes": lambda e: (e["body"]["schema"].__setitem__("version", 1),
+                                                  e["body"]["schema"].pop("lineage")),
             "schema width": lambda e: e["body"]["schema"]["fields"].pop(),
             "integer domain": lambda e: e["body"]["sums"].__setitem__(0, "1/2"),
             "body not an object": lambda e: e.__setitem__("body", []),
@@ -233,27 +235,62 @@ class Versions(unittest.TestCase):
     def test_older_versions_are_migrated(self):
         gram = Gram.of(rows(5))
         current = json.loads(dumps(gram))
-        old = dict(current, version=0)                                        # pretend a version before 1
+        now = codec.VERSION
+        old = dict(current, version=0)                                        # as the current reader sees it
         old["body"] = {("count" if k == "n" else k): v for k, v in current["body"].items()}
         old_bytes = json.dumps(old).encode("ascii")                           # not canonical, and need not be
-        saved, codec.MIGRATIONS[("gram", 1)] = dict(codec.MIGRATIONS), None
+        saved = dict(codec.MIGRATIONS)
         try:
-            codec.VERSION = 2                                                 # a reader one version on
-            codec.MIGRATIONS[("gram", 1)] = lambda body: {("n" if k == "count" else k): v for k, v in body.items()}
-            v1 = dict(old, version=1)
-            self.assertEqual(loads(json.dumps(v1).encode("ascii")), gram)
-            self.assertEqual(json.loads(dumps(gram))["version"], 2)
+            codec.VERSION = now + 1                                           # a reader one version on
+            codec.MIGRATIONS[("gram", now)] = lambda body: {("n" if k == "count" else k): v for k, v in body.items()}
+            before = dict(old, version=now)
+            self.assertEqual(loads(json.dumps(before).encode("ascii")), gram)
+            self.assertEqual(json.loads(dumps(gram))["version"], now + 1)
             with self.assertRaises(CodecError):                               # no path from this kind
-                loads(json.dumps(dict(json.loads(dumps(SCHEMA)), version=1)).encode("ascii"))
+                loads(json.dumps(dict(json.loads(dumps(SCHEMA)), version=now)).encode("ascii"))
             with self.assertRaises(CodecError):
-                loads(json.dumps(dict(old, version=3)).encode("ascii"))
+                loads(json.dumps(dict(old, version=now + 2)).encode("ascii"))
         finally:
-            codec.VERSION = 1
+            codec.VERSION = now
             codec.MIGRATIONS.clear()
             codec.MIGRATIONS.update(saved)
         with self.assertRaises(CodecError):
             loads(old_bytes)
         self.assertEqual(loads(dumps(gram)), gram)
+
+    def test_version_1_bytes_still_load(self):
+        """Bytes written before schemas had a lineage (format version 1),
+        kept here literally."""
+        gram_v1 = (b'{"body":{"cross":[["5","11"],["25"]],"k":2,"n":"2","schema":{"domain":"integer",'
+                   b'"encoding":"e1","fields":[{"name":"a","scale":"1/1","unit":"u"},{"name":"b",'
+                   b'"scale":"100/1","unit":"u"}],"missing":"complete","population":"p","version":1},'
+                   b'"sums":["3","7"]},"format":"dcm","kind":"gram","version":1}')
+        schema = Schema((Field("a", "u"), Field("b", "u", 100)), "integer", "e1", population="p")
+        gram = Gram.of([[1, 3], [2, 4]], schema)
+        back = loads(gram_v1)
+        self.assertEqual(back, gram)
+        self.assertEqual(back.schema.lineage, "")
+        self.assertIs(back.evidence, PsdEvidence.VERIFIED)
+        self.assertEqual((back + gram).n, 4)                                  # and combines with new objects
+        self.assertNotEqual(dumps(back), gram_v1)                             # rewritten in version 2
+        self.assertEqual(loads(dumps(back)), back)
+        schema_v1 = (b'{"body":{"domain":"rational","encoding":"","fields":[{"name":"x","scale":"1/1",'
+                     b'"unit":""}],"missing":"complete","population":"","version":1},"format":"dcm",'
+                     b'"kind":"schema","version":1}')
+        self.assertEqual(loads(schema_v1), Schema(("x",)))
+        problem_v1 = (b'{"body":{"g":[["2"]],"h":["3"],"intercept":false,"n":"2","q":"5","response":null,'
+                      b'"schema":null,"terms":[["s","x"]],"y_sum":null},"format":"dcm",'
+                      b'"kind":"quadratic-problem","version":1}')
+        self.assertEqual(loads(problem_v1), QuadraticProblem([[2]], [3], 5, 2, ("x",)))
+        claim_v1 = (b'{"body":{"problem":{"body":{"a":[["2"]],"h":["4"]},"format":"dcm","kind":"linear-system",'
+                    b'"version":1},"result":{"body":{"prime":"1000003","solution":["2"]},"format":"dcm",'
+                    b'"kind":"unique","version":1}},"format":"dcm","kind":"claim","version":1}')
+        self.assertEqual(loads(claim_v1).result.solution, (2,))
+        # a version 1 envelope is not a licence for a malformed body
+        with self.assertRaises(CodecError):
+            loads(gram_v1.replace(b'"n":"2"', b'"n":"1"'))                    # rank 2 from one observation
+        with self.assertRaises(CodecError):
+            loads(gram_v1.replace(b'"version":1},"sums"', b'"version":1,"lineage":"x"},"sums"'))
 
 
 if __name__ == "__main__":

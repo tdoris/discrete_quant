@@ -41,15 +41,21 @@ class MatchesRecompilation(unittest.TestCase):
         rows = data(2)
         g = Gram.of(rows, SCHEMA)
         perm = g.transform([{"c": 1}, {"a": 1}, {"y": 1}, {"b": 1}], fields=[SCHEMA.fields[i] for i in (2, 0, 3, 1)])
-        self.assertEqual(perm, g.select(["c", "a", "y", "b"]))
+        chosen = g.select(["c", "a", "y", "b"])
+        # the same numbers; a transform records its map, so the schemas differ until the
+        # caller says the columns are the same
+        self.assertEqual((perm.n, perm.sums, perm.cross), (chosen.n, chosen.sums, chosen.cross))
+        self.assertNotEqual(perm, chosen)
+        self.assertEqual(perm.reinterpret(chosen.schema), chosen)
         self.assertEqual(perm.schema.domain, INTEGER)
         finer = SCHEMA.rescale({"a": 10 ** 4})[0]
-        self.assertEqual(g.transform([{"a": 100}, {"b": 1}, {"c": 1}, {"y": 1}], fields=finer.fields),
-                         g.rescale({"a": 10 ** 4}))
+        scaled = g.transform([{"a": 100}, {"b": 1}, {"c": 1}, {"y": 1}], fields=finer.fields)
+        self.assertEqual(scaled.reinterpret(finer), g.rescale({"a": 10 ** 4}))
         third = g.transform([{"a": F(1, 3)}], fields=[Field("a", "u", F(100, 3))])
         self.assertEqual(third.schema.domain, RATIONAL)
         self.assertEqual(third, Gram.of([[F(r[0], 3)] for r in rows], third.schema))
-        self.assertEqual(third, g.as_rational().select(["a"]).rescale({"a": F(100, 3)}))
+        direct = g.as_rational().select(["a"]).rescale({"a": F(100, 3)})
+        self.assertEqual(third.reinterpret(direct.schema), direct)
 
     def test_rank_deficient_maps(self):
         rows = data(3)
@@ -96,7 +102,9 @@ class Centring(unittest.TestCase):
         rows = data(6, n=20)
         a, b = Gram.of(rows[:10], SCHEMA), Gram.of(rows[10:], SCHEMA)
         ca, cb = a.centre(), b.centre()
-        self.assertIn("shift(a=", ca.schema.encoding)
+        self.assertEqual(ca.schema.encoding, SCHEMA.encoding)
+        self.assertTrue(ca.schema.lineage.startswith("affine-v1:"))
+        self.assertNotEqual(ca.schema.lineage, cb.schema.lineage)
         self.assertEqual(ca.schema.domain, RATIONAL)
         with self.assertRaises(SchemaError):
             ca + cb                                   # centred on different means

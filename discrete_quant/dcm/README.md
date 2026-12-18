@@ -110,11 +110,12 @@ bp.to_dict(); bp.digest()                          # plain record, stable identi
 
 - A schema holds, per column, a name, a unit and a scale (a stored value `v`
   denotes `v / scale`), and for the object a scalar domain, an encoding label, a
-  missing-data policy, a population label and a format version.
+  missing-data policy, a population label, a lineage (empty for measured
+  columns; see "Transformations") and a format version.
 - A `Gram` built from a bare column count has no schema. It combines only with
   others that have none; `declare` attaches a schema.
-- `select`, `rescale` and `as_rational` are the only conversions. In the integer
-  domain a rescale must multiply by whole numbers.
+- `select`, `rescale`, `as_rational` and `affine` are the only conversions. In
+  the integer domain a rescale must multiply by whole numbers.
 - A schema says what the columns mean. It does not say which observations were
   compiled, so it cannot detect two overlapping datasets.
 - A `Gram` holds Python ints while every observation is an integer and does no
@@ -142,10 +143,35 @@ feats.centre(["spread", "level"])              # means subtracted; same slopes
   rank-deficient; the result is positive semidefinite because it is a congruence.
 - The column of ones is always kept and is not a measured column. A response is
   an ordinary column: include it in the map to keep it.
-- With a schema the caller names the new fields. `centre` records its shift in the
-  encoding label, so blocks centred on different means do not merge.
 - Only affine maps are available. The statistics of `x²` or `log x` are not
   functions of a `Gram`.
+
+**A transformed column is identified by its map, not its name.** `a - b` and
+`a + b` can both be called "spread". With a schema, `transform` writes a
+*lineage* into the new schema: `affine-v1:` and the SHA-256 of the source
+columns (names, units, scales, encoding, and the source's own lineage) with the
+exact coefficients and offsets, in canonical form.
+
+```python
+u = g.transform([{"a": 1, "b": -1}], fields=["spread"])
+v = g.transform([{"a": 1, "b": 1}],  fields=["spread"])
+u + v                                          # SchemaError: derived differently
+```
+
+| Operation | Lineage |
+|---|---|
+| The same map on two blocks with equal source schemas | Equal, so the blocks merge |
+| A different coefficient, offset, source column, source scale or source encoding | Different, whatever the new fields are called |
+| `select`, `rescale`, `as_rational` | Unchanged: the columns are the same quantities |
+| `centre` | An affine map with offsets `-mean`, so blocks centred on different means differ |
+| Composition | A second map starts from the lineage of the first: the same sequence gives the same lineage |
+
+- The lineage is conservative. Two different sequences of maps that compose to
+  the same map get different lineages, and so does the identity map.
+- `Gram.reinterpret(schema)` is the override: the caller asserts that the
+  statistics are of the columns `schema` describes. Nothing checks that.
+- The lineage is part of the schema's record, digest and serialised form.
+  Schema records of version 1, which had none, load as measured columns.
 
 ## Compile once, fit many
 
@@ -331,9 +357,10 @@ codec.loads(codec.dumps(claim))          # the certificate is verified against i
   `certify.verify`; `verify=False` skips that and returns the object with no
   evidence. A certificate loaded on its own is data until it is verified against
   a problem.
-- **Versions.** The envelope carries a format version. A reader refuses versions
-  it does not know, and reads older ones through the functions registered in
-  `codec.MIGRATIONS`. `dumps` writes the current version only.
+- **Versions.** The envelope carries a format version, now 2. A reader refuses
+  versions it does not know, and reads older ones through the functions
+  registered in `codec.MIGRATIONS`. `dumps` writes the current version only.
+  Version 2 added the lineage of a schema; version 1 bytes still load.
 - The finance accumulators are written through `to_gram()` and read back with
   `from_gram()`.
 - Only the kinds listed are serialised. The other summaries of
@@ -503,7 +530,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_codec.py` | Canonical bytes: exact round trips, one encoding per object, malformed and non-canonical input, claims verified on load, versions |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
-| `test_second_review.py` | The second review, by issue: single-pass inputs, the elastic-net intercept, squared-error validity, forged evidence, forged results and what a check establishes |
+| `test_second_review.py` | The second review, by issue: single-pass inputs, the elastic-net intercept, squared-error validity, forged evidence, forged results and what a check establishes, the lineage of transformed schemas |
 
 ## Review record
 

@@ -34,8 +34,11 @@ class SchemaObject(unittest.TestCase):
                     lambda: Schema(("a",), missing=None), lambda: Schema(("a",), version="1")):
             with self.assertRaises(StrictTypeError):
                 bad()
-        with self.assertRaises(SchemaError):
-            Schema(("a",), version=2)
+        for version in (1, 3):                       # only the current version can be constructed
+            with self.assertRaises(SchemaError):
+                Schema(("a",), version=version)
+        with self.assertRaises(StrictTypeError):
+            Schema(("a",), lineage=None)
 
     def test_differences_name_what_differs(self):
         self.assertEqual(BP.differences(BP), [])
@@ -52,7 +55,13 @@ class SchemaObject(unittest.TestCase):
         self.assertEqual(Schema.from_dict(data).digest(), s.digest())
         self.assertNotEqual(s.digest(), replace(s, population="y").digest())
         self.assertEqual(data["fields"][1]["scale"], "1" + "0" * 30 + "/1")
-        for breakage in ({"version": 2}, {"version": True}, {"domain": "real"}, {"fields": "ab"},
+        self.assertEqual((data["version"], data["lineage"]), (2, ""))
+        # a version 1 record had no lineage; it loads as measured columns
+        v1 = {k: v for k, v in data.items() if k != "lineage"}
+        v1["version"] = 1
+        self.assertEqual(Schema.from_dict(v1), s)
+        for breakage in ({"version": 3}, {"version": 1}, {"version": True}, {"domain": "real"},
+                         {"fields": "ab"}, {"lineage": 5},
                          {"fields": [{"name": "a", "unit": "", "scale": 1}]},
                          {"fields": [{"name": "a", "unit": "", "scale": "1/0"}]},
                          {"fields": [{"name": "a", "unit": "", "scale": "0.5"}]},

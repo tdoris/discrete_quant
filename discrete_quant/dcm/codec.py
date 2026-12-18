@@ -17,7 +17,7 @@ What can be written:
     Claim(problem, result)              kind "claim": a problem with its
                                         certificate
 
-The encoding (format version 1)
+The encoding (format version 2)
 -------------------------------
 
 The bytes are JSON in a fixed form: UTF-8 without a byte-order mark, ASCII
@@ -72,6 +72,11 @@ next; ``loads`` applies them in sequence, so old bytes stay readable.
 ``dumps`` writes the current version only. Migrated input is not held to
 the canonical-bytes rule of the current version, but everything else is
 validated as usual.
+
+Version 2 added the ``lineage`` of a schema (``stats.schema``), which says
+which affine map produced derived columns. A version 1 record had none;
+its migration gives every schema it holds the empty lineage of measured
+columns. Bodies without a schema are unchanged between the two versions.
 """
 
 import hashlib
@@ -89,7 +94,7 @@ from .stats.schema import Schema
 from .stats.sufficient import Gram
 
 FORMAT = "dcm"
-VERSION = 1
+VERSION = 2
 MIGRATIONS = {}          # (kind, version) -> function(body) -> body of version + 1
 
 _NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?\Z")
@@ -390,6 +395,25 @@ _KINDS = {
     "psd-result": (linalg.PsdResult, _enc_psd, _dec_psd),
     "claim": (Claim, _enc_claim, _dec_claim),
 }
+
+
+# ---- migrations -------------------------------------------------------------
+
+
+def _v1_schema(body):
+    return Schema.upgrade_dict(body)
+
+
+def _v1_holds_schema(body):
+    if isinstance(body, dict) and "schema" in body:
+        return {**body, "schema": Schema.upgrade_dict(body["schema"])}
+    return body
+
+
+for _kind in _KINDS:        # version 1 -> 2: schemas gained a lineage; nothing else changed
+    MIGRATIONS[(_kind, 1)] = (_v1_schema if _kind == "schema" else
+                              _v1_holds_schema if _kind in ("gram", "quadratic-problem") else
+                              (lambda body: body))
 
 
 # ---- envelope ---------------------------------------------------------------

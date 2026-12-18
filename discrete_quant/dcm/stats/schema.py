@@ -15,12 +15,46 @@ combines only with an object whose schema is equal.
     missing     the missing-data policy, by default "complete" (only rows
                 with every column present were admitted)
     population  what one observation is
+    lineage     which affine map produced these columns from measured
+                ones; empty for columns that were measured
 
 Nothing is coerced. A schema is changed only by the explicit operations
 here, each of which has an exact counterpart on the statistics: ``select``
-(a subset or a reordering of the columns), ``rescale`` and ``as_rational``.
-``encoding``, ``missing`` and ``population`` are opaque labels: they are
-compared for equality and never interpreted.
+(a subset or a reordering of the columns), ``rescale``, ``as_rational`` and
+``affine``. ``encoding``, ``missing`` and ``population`` are opaque labels:
+they are compared for equality and never interpreted.
+
+Lineage. A column computed from others ("spread" = a - b) is identified by
+how it was computed, not by the name it was given: a - b and a + b can
+both be called "spread". ``affine`` therefore derives the lineage of the
+new columns from
+
+    the source columns: their names, units and scales, the encoding, and
+        the source's own lineage;
+    the map: one exact coefficient per source column for each new column,
+        in the source's column order, and one exact offset per new column,
+
+written canonically (rationals in lowest terms, as strings) and hashed with
+SHA-256: ``affine-v1:<64 hex digits>``. The same map applied to two blocks
+with equal source schemas gives equal schemas, which merge. A different
+coefficient or offset gives a different lineage, which does not, whatever
+the new fields are called. How the other operations treat it:
+
+    select       keeps the lineage: the columns kept are the same
+                 quantities, identified by their fields
+    rescale      keeps the lineage; the new scale is recorded in the field
+    as_rational  keeps the lineage: the domain is not part of a column's
+                 identity
+    centring     is an affine map with offsets (``Gram.centre``), so blocks
+                 centred on different means have different lineages
+    composition  a second map starts from the lineage of the first, so the
+                 same sequence of maps gives the same lineage
+
+The lineage is conservative. Two different sequences of maps that compose
+to the same map get different lineages, as does the identity map. Where
+the caller knows two schemas describe the same columns,
+``Gram.reinterpret(schema)`` states it; that is the caller's assertion and
+nothing checks it.
 
 A schema states what the columns mean, not which observations were
 compiled. Two objects with equal schemas can still describe overlapping
@@ -34,7 +68,8 @@ from fractions import Fraction
 
 from ..core import DcmError, DimensionError, DomainError, Q, StrictTypeError, is_int
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2            # 2 added ``lineage``; version 1 records load with an empty one
+LINEAGE_PREFIX = "affine-v1:"
 INTEGER, RATIONAL = "integer", "rational"
 DOMAINS = (INTEGER, RATIONAL)
 COMPLETE = "complete"
@@ -43,6 +78,10 @@ COMPLETE = "complete"
 class SchemaError(DcmError, ValueError):
     """Compiled objects with different schemas were combined, or a schema
     does not support the operation asked of it."""
+
+
+def _ratio(v):
+    return f"{v.numerator}/{v.denominator}"
 
 
 def _text(value, what):
@@ -77,6 +116,7 @@ class Schema:
     missing: str = COMPLETE
     population: str = ""
     version: int = SCHEMA_VERSION
+    lineage: str = ""
 
     def __post_init__(self):
         fields = tuple(Field(f) if isinstance(f, str) else f for f in self.fields)
@@ -90,7 +130,7 @@ class Schema:
         object.__setattr__(self, "fields", fields)
         if self.domain not in DOMAINS:
             raise DomainError(f"domain must be one of {DOMAINS}")
-        for what in ("encoding", "missing", "population"):
+        for what in ("encoding", "missing", "population", "lineage"):
             _text(getattr(self, what), what)
         if not is_int(self.version):
             raise StrictTypeError("a schema version must be an int")
@@ -136,7 +176,19 @@ class Schema:
             x, y = getattr(self, what), getattr(other, what)
             if x != y:
                 out.append(f"{what} is {x!r} against {y!r}")
+        if self.lineage != other.lineage:
+            out.append("the columns were derived differently (by different affine maps or "
+                       f"offsets, or one side is not derived): lineage {self.lineage!r} against "
+                       f"{other.lineage!r}")
         return out
+
+    def __setstate__(self, state):
+        """Also loads a pickle written before ``lineage`` existed."""
+        state = dict(state)
+        state.setdefault("lineage", "")
+        if state.get("version") == 1:
+            state["version"] = SCHEMA_VERSION
+        self.__dict__.update(state)
 
     # -- explicit conversions -------------------------------------------------
 
@@ -169,6 +221,37 @@ class Schema:
     def as_rational(self):
         return replace(self, domain=RATIONAL)
 
+    def affine(self, maps, offsets, fields):
+        """The schema of new columns computed from these by an affine map:
+        new column j = sum_i maps[j][i] * column i + offsets[j]. ``maps``
+        has one row per new column and one exact coefficient per column of
+        this schema; ``fields`` are the new columns' fields (or names).
+
+        The lineage is derived as the module documentation describes. The
+        domain stays integer if it was and every coefficient and offset is
+        an integer; the encoding, missing-data policy and population are
+        kept."""
+        fields = tuple(Field(f) if isinstance(f, str) else f for f in fields)
+        maps = [[Fraction(Q(c)) for c in row] for row in maps]
+        offsets = [Fraction(Q(c)) for c in offsets]
+        if not maps or len(offsets) != len(maps) or len(fields) != len(maps):
+            raise DimensionError("one map row, one offset and one field per new column is required")
+        if any(len(row) != len(self.fields) for row in maps):
+            raise DimensionError("a map row needs one coefficient per existing column")
+        record = {
+            "source": {"fields": self.to_dict()["fields"], "encoding": self.encoding,
+                       "lineage": self.lineage},
+            "maps": [[_ratio(c) for c in row] for row in maps],
+            "offsets": [_ratio(c) for c in offsets],
+        }
+        text = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        lineage = LINEAGE_PREFIX + hashlib.sha256(text.encode("ascii")).hexdigest()
+        whole = all(c.denominator == 1 for row in maps for c in row) \
+            and all(c.denominator == 1 for c in offsets)
+        domain = INTEGER if self.domain == INTEGER and whole else RATIONAL
+        return Schema(fields, domain, self.encoding, self.missing, self.population,
+                      lineage=lineage)
+
     # -- serialisation --------------------------------------------------------
 
     def to_dict(self):
@@ -180,22 +263,36 @@ class Schema:
             "encoding": self.encoding,
             "missing": self.missing,
             "population": self.population,
+            "lineage": self.lineage,
             "fields": [{"name": f.name, "unit": f.unit,
                         "scale": f"{f.scale.numerator}/{f.scale.denominator}"}
                        for f in self.fields],
         }
 
+    @staticmethod
+    def upgrade_dict(data):
+        """A record of an earlier schema version as a record of this one.
+        Version 1 had no lineage: its columns are taken as measured."""
+        if isinstance(data, dict) and data.get("version") == 1 and "lineage" not in data \
+                and not isinstance(data.get("version"), bool):
+            return {**data, "version": SCHEMA_VERSION, "lineage": ""}
+        return data
+
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict):
             raise StrictTypeError("a schema is loaded from a dict")
-        expected = {"version", "domain", "encoding", "missing", "population", "fields"}
+        data = cls.upgrade_dict(data)
+        expected = {"version", "domain", "encoding", "missing", "population", "lineage", "fields"}
         if set(data) != expected:
             raise SchemaError(f"a schema record has exactly the keys {sorted(expected)}")
         if not is_int(data["version"]) or data["version"] != SCHEMA_VERSION:
             raise SchemaError(f"schema version {data['version']!r} is not supported")
         if not isinstance(data["fields"], list):
             raise SchemaError("schema fields must be a list")
+        for what in ("domain", "encoding", "missing", "population", "lineage"):
+            if not isinstance(data[what], str):
+                raise SchemaError(f"schema {what} must be a string")
         fields = []
         for item in data["fields"]:
             if not isinstance(item, dict) or set(item) != {"name", "unit", "scale"}:
@@ -209,7 +306,7 @@ class Schema:
                 raise SchemaError(f"not a scale: {scale!r}") from exc
             fields.append(Field(item["name"], item["unit"], value))
         return cls(tuple(fields), data["domain"], data["encoding"], data["missing"],
-                   data["population"], data["version"])
+                   data["population"], data["version"], data["lineage"])
 
     def digest(self):
         """A stable identifier of the schema: SHA-256 of its canonical JSON."""
