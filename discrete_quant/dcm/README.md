@@ -49,9 +49,9 @@ A module imports only from the layers below it.
 | L4 | `dcm.optimise` | `lp` (exact simplex with dual, Farkas and ray certificates), `search` (integer programmes, knapsack, branch and bound, constraint problems), `qp` (equality-constrained quadratic programmes) |
 | L4 | `dcm.geometry` | `predicates` (orientation, in-circle, intersection, hull, point location), `complex` (simplicial homology with torsion) |
 | L4 | `dcm.dynamics` | `system` (orbits, cycles, basins, cellular automata), `decision` (finite-horizon and discounted decision processes) |
-| L5 | `dcm.learn` | `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
+| L5 | `dcm.learn` | `quadratic` (`QuadraticProblem`: every squared-error model family fitted from compiled statistics), `linear` (least squares, ridge, certified acceptance of a float candidate), `lasso`, `tree` (trees and forests), `cluster`, `quantised` (lattice-constrained fits), `logistic` (naive Bayes, certified loss comparison) |
 
-The package has about 9,400 lines of source and 3,300 lines of tests (226 tests).
+The package has about 10,500 lines of source and 3,600 lines of tests (238 tests).
 
 ## The five contracts
 
@@ -141,6 +141,44 @@ feats.centre(["spread", "level"])              # means subtracted; same slopes
   encoding label, so blocks centred on different means do not merge.
 - Only affine maps are available. The statistics of `x²` or `log x` are not
   functions of a `Gram`.
+
+## Compile once, fit many
+
+The residual sum of squares of any coefficient vector is
+`βᵗGβ − 2hᵗβ + q` with `G = XᵗX`, `h = Xᵗy`, `q = yᵗy`. A `QuadraticProblem`
+holds those three with the observation count and the names of the coefficients.
+Every model family whose data term is the squared error is fitted from it, and
+the observations are not needed again.
+
+```python
+from discrete_quant.dcm.learn.quadratic import QuadraticProblem
+
+prob = QuadraticProblem.from_gram(gram, "tlt", ["spy", "qqq"])     # or from_observations(xs, ys)
+
+prob.objective([0, 1, "0.5"])                 # exact rss of any candidate
+ols    = prob.ols()                           # result: linalg.Unique or AffineFamily
+ridge  = prob.ridge("0.1", penalise_intercept=False)
+lasso  = prob.lasso(5, penalise_intercept=False)                   # result: LassoSolution
+enet   = prob.elastic_net(5, "0.5")
+best2  = prob.best_subset(2)                  # result: SubsetFit, with ties
+grid   = prob.lattice("0.25", 8)              # result: LatticeFit
+cert   = prob.certify_ridge("0.1", float_candidate)                # result: CertifiedCandidate
+
+ols.coefficients        # {"(intercept)": ..., "spy": ..., "qqq": ...}
+ols.in_units()          # the same for unscaled values, from the schema
+ols.rss, ols.r_squared, ols.unique
+lasso.verify()          # the optimality conditions, checked again
+```
+
+- Each method returns a `Model`: the problem, the family, its parameters and
+  `result`, which is the solver's own result object, unchanged.
+- `Model.verify()` checks the result against the problem independently of the
+  search. For best subset and lattice fits it confirms the stated point and rss,
+  not that no better point exists.
+- With an intercept its coefficient comes first. It is penalised like the others
+  unless `penalise_intercept=False`.
+- `linear.ols(xs, ys)` compiles and delegates here. The functions that take
+  `G` and `h` directly are unchanged.
 
 ## Number systems
 
@@ -259,6 +297,7 @@ python3 -m unittest discover -s discrete_quant/dcm/tests -t .
 | `test_learn.py` | Regression, ridge bound, lasso against enumeration, trees, clustering, lattices |
 | `test_schema.py` | Schemas: refused combinations, exact `select` and `rescale`, schema carried through fits, pickles and dict records |
 | `test_transform.py` | Affine maps of a `Gram` against recompiled rows: rectangular, rank-deficient, composed, centred; fitting in a new feature space |
+| `test_quadratic.py` | Compiled problems against raw-data objectives and the solvers: OLS, ridge, lasso, elastic net, best subset, lattice; rank deficiency, intercepts, metadata |
 | `test_spec_examples.py` | Every worked example in the specification |
 | `test_review.py` | A regression test for each defect found in review |
 

@@ -2,6 +2,11 @@
 
 Strict profile: the normal equations are solved exactly in rationals.
 
+The functions here take the compiled statistics G = X^t X and h = X^t y.
+``quadratic.QuadraticProblem`` is the shared interface over them: it holds
+the statistics with the meaning of the coefficients and fits every
+squared-error model family from them.
+
 Certified hybrid profile: any candidate coefficient vector (for instance
 from a floating-point solver) is accepted as a *proposal*, converted to the
 exact rationals its floats denote, and given a proven error bound from its
@@ -59,9 +64,13 @@ def rss(g, h, yy, beta):
 
 def ols(xs, ys, intercept=True):
     """Exact least squares. Returns the ``linalg.solve`` result: ``Unique``
-    for a full-rank design, ``AffineFamily`` when regressors are collinear."""
-    g, h, _ = normal_equations(xs, ys, intercept)
-    return linalg.solve(g, h)
+    for a full-rank design, ``AffineFamily`` when regressors are collinear.
+
+    The observations are compiled into a ``quadratic.QuadraticProblem`` and
+    the fit is made from that; use the problem directly to fit several
+    models to the same data."""
+    from .quadratic import QuadraticProblem      # quadratic builds on this module
+    return QuadraticProblem.from_observations(xs, ys, intercept).ols().result
 
 
 def _flags(penalise):
